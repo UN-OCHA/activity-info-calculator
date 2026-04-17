@@ -38,6 +38,7 @@ Class | Method | HTTP request | Description
 *DefaultApi* | [**get_form_translations_get**](docs/DefaultApi.md#get_form_translations_get) | **GET** /databases/{database_id}/dictionary/form/{form_id}/{language_code} | Retrieve all translated labels for a specific form and its fields.
 *DefaultApi* | [**get_form_tree_get**](docs/DefaultApi.md#get_form_tree_get) | **GET** /form/{form_id}/tree | Fetch the form and all its related forms (references).
 *DefaultApi* | [**get_user_databases_get**](docs/DefaultApi.md#get_user_databases_get) | **GET** /databases | List all databases the authenticated user has access to.
+*DefaultApi* | [**query_rows_post**](docs/DefaultApi.md#query_rows_post) | **POST** /query/rows | Query form rows with formulas, filters, and sorting.
 *DefaultApi* | [**update_database_post**](docs/DefaultApi.md#update_database_post) | **POST** /databases/{database_id} | Modify database-level settings (e.g., enabled languages).
 *DefaultApi* | [**update_database_translations_post**](docs/DefaultApi.md#update_database_translations_post) | **POST** /databases/{database_id}/translations/{language_code} | Update global translations for a specific database.
 *DefaultApi* | [**update_database_user_role_post**](docs/DefaultApi.md#update_database_user_role_post) | **POST** /databases/{database_id}/users/{user_id}/role | Modify the assigned role for an existing database user.
@@ -69,6 +70,11 @@ Class | Method | HTTP request | Description
  - [FormTreeEntry](docs/FormTreeEntry.md)
  - [Grant](docs/Grant.md)
  - [OwnerRef](docs/OwnerRef.md)
+ - [QueryRowsColumn](docs/QueryRowsColumn.md)
+ - [QueryRowsFilterSet](docs/QueryRowsFilterSet.md)
+ - [QueryRowsRequest](docs/QueryRowsRequest.md)
+ - [QueryRowsRowSource](docs/QueryRowsRowSource.md)
+ - [QueryRowsSort](docs/QueryRowsSort.md)
  - [RecordUpdateDto](docs/RecordUpdateDto.md)
  - [Resource](docs/Resource.md)
  - [Role](docs/Role.md)

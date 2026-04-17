@@ -16,6 +16,7 @@ Method | HTTP request | Description
 [**get_form_translations_get**](DefaultApi.md#get_form_translations_get) | **GET** /databases/{database_id}/dictionary/form/{form_id}/{language_code} | Retrieve all translated labels for a specific form and its fields.
 [**get_form_tree_get**](DefaultApi.md#get_form_tree_get) | **GET** /form/{form_id}/tree | Fetch the form and all its related forms (references).
 [**get_user_databases_get**](DefaultApi.md#get_user_databases_get) | **GET** /databases | List all databases the authenticated user has access to.
+[**query_rows_post**](DefaultApi.md#query_rows_post) | **POST** /query/rows | Query form rows with formulas, filters, and sorting.
 [**update_database_post**](DefaultApi.md#update_database_post) | **POST** /databases/{database_id} | Modify database-level settings (e.g., enabled languages).
 [**update_database_translations_post**](DefaultApi.md#update_database_translations_post) | **POST** /databases/{database_id}/translations/{language_code} | Update global translations for a specific database.
 [**update_database_user_role_post**](DefaultApi.md#update_database_user_role_post) | **POST** /databases/{database_id}/users/{user_id}/role | Modify the assigned role for an existing database user.
@@ -384,6 +385,36 @@ This endpoint does not need any parameter.
 ### HTTP request headers
 
 - **Content-Type**: Not defined
+- **Accept**: application/json
+
+[[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
+
+
+## query_rows_post
+
+> Vec<std::collections::HashMap<String, serde_json::Value>> query_rows_post(query_rows_request)
+Query form rows with formulas, filters, and sorting.
+
+Queries records as rows using column expressions, optional filter formula, filter sets, and sorting.
+
+### Parameters
+
+
+Name | Type | Description  | Required | Notes
+------------- | ------------- | ------------- | ------------- | -------------
+**query_rows_request** | [**QueryRowsRequest**](QueryRowsRequest.md) |  | [required] |
+
+### Return type
+
+[**Vec<std::collections::HashMap<String, serde_json::Value>>**](std::collections::HashMap.md)
+
+### Authorization
+
+[bearerAuth](../README.md#bearerAuth)
+
+### HTTP request headers
+
+- **Content-Type**: application/json
 - **Accept**: application/json
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)

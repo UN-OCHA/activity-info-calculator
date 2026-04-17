@@ -80,6 +80,11 @@ pub trait DefaultApi: Send + Sync {
     /// List all databases the authenticated user has access to.
     async fn get_user_databases_get<>(&self, ) -> Result<Vec<models::Database>, Error<GetUserDatabasesGetError>>;
 
+    /// POST /query/rows
+    ///
+    /// Queries records as rows using column expressions, optional filter formula, filter sets, and sorting.
+    async fn query_rows_post<'query_rows_request>(&self, query_rows_request: models::QueryRowsRequest) -> Result<Vec<std::collections::HashMap<String, serde_json::Value>>, Error<QueryRowsPostError>>;
+
     /// POST /databases/{database_id}
     ///
     /// Modify database-level settings (e.g., enabled languages).
@@ -625,6 +630,48 @@ impl DefaultApi for DefaultApiClient {
         }
     }
 
+    /// Queries records as rows using column expressions, optional filter formula, filter sets, and sorting.
+    async fn query_rows_post<'query_rows_request>(&self, query_rows_request: models::QueryRowsRequest) -> Result<Vec<std::collections::HashMap<String, serde_json::Value>>, Error<QueryRowsPostError>> {
+        let local_var_configuration = &self.configuration;
+
+        let local_var_client = &local_var_configuration.client;
+
+        let local_var_uri_str = format!("{}/query/rows", local_var_configuration.base_path);
+        let mut local_var_req_builder = local_var_client.request(reqwest::Method::POST, local_var_uri_str.as_str());
+
+        if let Some(ref local_var_user_agent) = local_var_configuration.user_agent {
+            local_var_req_builder = local_var_req_builder.header(reqwest::header::USER_AGENT, local_var_user_agent.clone());
+        }
+        if let Some(ref local_var_token) = local_var_configuration.bearer_access_token {
+            local_var_req_builder = local_var_req_builder.bearer_auth(local_var_token.to_owned());
+        };
+        local_var_req_builder = local_var_req_builder.json(&query_rows_request);
+
+        let local_var_req = local_var_req_builder.build()?;
+        let local_var_resp = local_var_client.execute(local_var_req).await?;
+
+        let local_var_status = local_var_resp.status();
+        let local_var_content_type = local_var_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream");
+        let local_var_content_type = super::ContentType::from(local_var_content_type);
+        let local_var_content = local_var_resp.text().await?;
+
+        if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
+            match local_var_content_type {
+                ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `Vec&lt;std::collections::HashMap&lt;String, serde_json::Value&gt;&gt;`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `Vec&lt;std::collections::HashMap&lt;String, serde_json::Value&gt;&gt;`")))),
+            }
+        } else {
+            let local_var_entity: Option<QueryRowsPostError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
+            Err(Error::ResponseError(local_var_error))
+        }
+    }
+
     /// Modify database-level settings (e.g., enabled languages).
     async fn update_database_post<'database_id, 'update_database_dto>(&self, database_id: &'database_id str, update_database_dto: Option<models::UpdateDatabaseDto>) -> Result<serde_json::Value, Error<UpdateDatabasePostError>> {
         let local_var_configuration = &self.configuration;
@@ -1003,6 +1050,14 @@ pub enum GetFormTreeGetError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum GetUserDatabasesGetError {
+    Status401(models::ErrorResponse),
+    UnknownValue(serde_json::Value),
+}
+
+/// struct for typed errors of method [`DefaultApi::query_rows_post`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum QueryRowsPostError {
     Status401(models::ErrorResponse),
     UnknownValue(serde_json::Value),
 }

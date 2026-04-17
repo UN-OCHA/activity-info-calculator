@@ -1,6 +1,9 @@
 use crate::utils;
 use activity_info_sdk::apis::{Api, ApiClient, Error as ApiError};
-use activity_info_sdk::models::{DatabaseTree, RecordUpdateDto, UpdateFormRecordsDto};
+use activity_info_sdk::models::{
+    DatabaseTree, QueryRowsColumn, QueryRowsFilterSet, QueryRowsRequest, QueryRowsRowSource,
+    RecordUpdateDto, UpdateFormRecordsDto,
+};
 use aic::formulas::{
     evaluate_compiled, value_to_json, CompiledExpr, CompiledExpression, FormulaCache, JsonResolver,
     Value,
@@ -16,6 +19,7 @@ use std::time::Instant;
 use tokio::task::JoinSet;
 
 const CALCULATION_FORMULAS_FORM_PREFIX: &str = "0.3.4";
+const USE_QUERY_ROWS_FETCH: bool = true;
 
 /* ---------- Models ---------- */
 
@@ -61,6 +65,15 @@ struct FormulaExecutionPlan<'a> {
     filter: Arc<CompiledExpression>,
     formula: Arc<CompiledExpression>,
     form_ref_to_id: HashMap<String, String>,
+    target_required_columns: HashSet<String>,
+    foreign_required_columns: HashMap<String, HashSet<String>>,
+    foreign_filter_sets: HashMap<String, Vec<QueryRowsFilterSet>>,
+}
+
+#[derive(Default)]
+struct FetchCounters {
+    query_rows_calls: usize,
+    fallback_get_form_calls: usize,
 }
 
 /* ---------- Runner Struct ---------- */
@@ -201,15 +214,22 @@ impl ExternalCalculationRunner {
             .unwrap_or(0);
         let all_foreign_form_ids = plans
             .iter()
-            .flat_map(|plan| plan.form_ref_to_id.values().cloned())
+            .flat_map(|plan| plan.foreign_required_columns.keys().cloned())
             .filter(|form_id| form_id.as_str() != form.id.as_str())
             .collect::<HashSet<_>>();
+        let foreign_filter_sets = self.merge_safe_foreign_filter_sets(&plans);
+        let mut fetch_counters = FetchCounters::default();
         let preload_start = Instant::now();
         let foreign_cache = self
-            .fetch_foreign_records(&all_foreign_form_ids)
+            .fetch_foreign_records(
+                &all_foreign_form_ids,
+                &plans,
+                &foreign_filter_sets,
+                &mut fetch_counters,
+            )
             .await
             .context("failed to preload foreign form records for formula evaluation")?;
-        tracing::info!(
+        tracing::debug!(
             "preloaded {} foreign forms for {} in {} us",
             foreign_cache.len(),
             form_label,
@@ -219,8 +239,17 @@ impl ExternalCalculationRunner {
         for repeat_idx in 0..max_repeat {
             let repeat_start = Instant::now();
             let fetch_start = Instant::now();
+            let target_required_columns = plans
+                .iter()
+                .filter(|plan| repeat_idx < plan.formula_record.repeat)
+                .flat_map(|plan| plan.target_required_columns.iter().cloned())
+                .collect::<HashSet<_>>();
             let records = self
-                .fetch_form_records(form.id.as_str())
+                .fetch_form_records(
+                    form.id.as_str(),
+                    &target_required_columns,
+                    &mut fetch_counters,
+                )
                 .await
                 .context("failed to fetch target form records for evaluation pass")?;
             let fetch_us = fetch_start.elapsed().as_micros();
@@ -272,8 +301,8 @@ impl ExternalCalculationRunner {
                 self.apply_updates(&exec_ctx, updates).await?;
                 update_us += update_start.elapsed().as_micros();
             }
-            tracing::info!(
-                "repeat {}/{} for {}: records={}, formulas={}, updates={}, fetch_us={}, eval_us={}, update_us={}, total_us={}, lookup_memo_entries={}, aggregate_memo_entries={}",
+            tracing::debug!(
+                "repeat {}/{} for {}: records={}, formulas={}, updates={}, fetch_us={}, eval_us={}, update_us={}, total_us={}, lookup_memo_entries={}, aggregate_memo_entries={}, query_rows_calls={}, fallback_get_form_calls={}",
                 repeat_idx + 1,
                 max_repeat,
                 form_label,
@@ -285,7 +314,9 @@ impl ExternalCalculationRunner {
                 update_us,
                 repeat_start.elapsed().as_micros(),
                 lookup_memo.borrow().len(),
-                aggregate_memo.borrow().len()
+                aggregate_memo.borrow().len(),
+                fetch_counters.query_rows_calls,
+                fetch_counters.fallback_get_form_calls
             );
 
             if repeat_updates_count == 0 && repeat_idx + 1 < max_repeat {
@@ -386,11 +417,42 @@ impl ExternalCalculationRunner {
                 let form_ref_to_id = self
                     .collect_referenced_form_ids(filter.as_ref(), formula.as_ref())
                     .context("failed to resolve lookup/aggregate form references")?;
+                let mut target_required_columns = HashSet::new();
+                let mut foreign_required_columns = HashMap::new();
+                self.collect_required_columns_from_expr(
+                    &filter.root,
+                    None,
+                    &form_ref_to_id,
+                    &mut target_required_columns,
+                    &mut foreign_required_columns,
+                )?;
+                self.collect_required_columns_from_expr(
+                    &formula.root,
+                    None,
+                    &form_ref_to_id,
+                    &mut target_required_columns,
+                    &mut foreign_required_columns,
+                )?;
+                let mut foreign_filter_sets = HashMap::new();
+                self.collect_foreign_filter_sets_from_expr(
+                    &filter.root,
+                    &form_ref_to_id,
+                    &mut foreign_filter_sets,
+                )?;
+                self.collect_foreign_filter_sets_from_expr(
+                    &formula.root,
+                    &form_ref_to_id,
+                    &mut foreign_filter_sets,
+                )?;
+                target_required_columns.insert(format!("{}_ECALC", formula_record.field_code));
                 Ok(FormulaExecutionPlan {
                     formula_record,
                     filter,
                     formula,
                     form_ref_to_id,
+                    target_required_columns,
+                    foreign_required_columns,
+                    foreign_filter_sets,
                 })
             })
             .collect()
@@ -414,7 +476,9 @@ impl ExternalCalculationRunner {
     ) -> Result<()> {
         match expr {
             CompiledExpr::Literal(_) | CompiledExpr::Variable(_) => {}
-            CompiledExpr::Unary { expr, .. } => self.collect_form_ids_from_expr(expr, form_ref_to_id)?,
+            CompiledExpr::Unary { expr, .. } => {
+                self.collect_form_ids_from_expr(expr, form_ref_to_id)?
+            }
             CompiledExpr::Binary { left, right, .. } => {
                 self.collect_form_ids_from_expr(left, form_ref_to_id)?;
                 self.collect_form_ids_from_expr(right, form_ref_to_id)?;
@@ -453,36 +517,119 @@ impl ExternalCalculationRunner {
     async fn fetch_foreign_records(
         &self,
         form_ids: &HashSet<String>,
+        plans: &[FormulaExecutionPlan<'_>],
+        foreign_filter_sets: &HashMap<String, Vec<QueryRowsFilterSet>>,
+        counters: &mut FetchCounters,
     ) -> Result<HashMap<String, Arc<Vec<serde_json::Value>>>> {
         if form_ids.is_empty() {
             return Ok(HashMap::new());
+        }
+
+        let mut required_by_form: HashMap<String, HashSet<String>> = HashMap::new();
+        for plan in plans {
+            for (form_id, cols) in &plan.foreign_required_columns {
+                required_by_form
+                    .entry(form_id.clone())
+                    .or_default()
+                    .extend(cols.iter().cloned());
+            }
         }
 
         let mut tasks = JoinSet::new();
         for form_id in form_ids {
             let api_client = self.api_client.clone();
             let form_id = form_id.clone();
+            let required_columns = required_by_form.get(&form_id).cloned().unwrap_or_default();
+            let filter_sets = foreign_filter_sets.get(&form_id).cloned();
+            let use_query_rows = USE_QUERY_ROWS_FETCH;
             tasks.spawn(async move {
-                let records = api_client
-                    .default_api()
-                    .get_form_get(form_id.as_str())
-                    .await;
-                (form_id, records)
+                if use_query_rows {
+                    let request =
+                        build_query_rows_request(form_id.as_str(), &required_columns, filter_sets);
+                    let queried = api_client.default_api().query_rows_post(request).await;
+                    match queried {
+                        Ok(rows) => {
+                            let converted = convert_query_rows(rows, &required_columns);
+                            match converted {
+                                Ok(values) => Ok((form_id, Arc::new(values), true, false)),
+                                Err(_) => {
+                                    let full = api_client
+                                        .default_api()
+                                        .get_form_get(form_id.as_str())
+                                        .await;
+                                    full.map(|records| (form_id, Arc::new(records), false, true))
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            let full = api_client
+                                .default_api()
+                                .get_form_get(form_id.as_str())
+                                .await;
+                            full.map(|records| (form_id, Arc::new(records), false, true))
+                        }
+                    }
+                } else {
+                    let full = api_client
+                        .default_api()
+                        .get_form_get(form_id.as_str())
+                        .await;
+                    full.map(|records| (form_id, Arc::new(records), false, false))
+                }
             });
         }
 
         let mut foreign_records = HashMap::new();
         while let Some(joined) = tasks.join_next().await {
-            let (form_id, records_result) =
-                joined.context("foreign records fetch task failed to join")?;
-            let records = records_result
-                .with_context(|| format!("could not retrieve foreign form records for {}", form_id))?;
-            foreign_records.insert(form_id, Arc::new(records));
+            let result = joined.context("foreign records fetch task failed to join")?;
+            let (form_id, records, used_query_rows, used_fallback) =
+                result.context("could not retrieve foreign form records from query task")?;
+            if used_query_rows {
+                counters.query_rows_calls += 1;
+            }
+            if used_fallback {
+                counters.fallback_get_form_calls += 1;
+            }
+            foreign_records.insert(form_id, records);
         }
         Ok(foreign_records)
     }
 
-    async fn fetch_form_records(&self, form_id: &str) -> Result<Arc<Vec<serde_json::Value>>> {
+    async fn fetch_form_records(
+        &self,
+        form_id: &str,
+        required_columns: &HashSet<String>,
+        counters: &mut FetchCounters,
+    ) -> Result<Arc<Vec<serde_json::Value>>> {
+        if USE_QUERY_ROWS_FETCH {
+            let request = build_query_rows_request(form_id, required_columns, None);
+            let queried = self.api_client.default_api().query_rows_post(request).await;
+            match queried {
+                Ok(rows) => {
+                    counters.query_rows_calls += 1;
+                    match convert_query_rows(rows, required_columns) {
+                        Ok(converted) => return Ok(Arc::new(converted)),
+                        Err(err) => {
+                            counters.fallback_get_form_calls += 1;
+                            tracing::warn!(
+                                "query_rows conversion failed for {} ({}), falling back to get_form_get",
+                                form_id,
+                                err
+                            );
+                        }
+                    }
+                }
+                Err(err) => {
+                    counters.fallback_get_form_calls += 1;
+                    tracing::warn!(
+                        "query_rows_post failed for {} ({:?}), falling back to get_form_get",
+                        form_id,
+                        err
+                    );
+                }
+            }
+        }
+
         let records = self
             .api_client
             .default_api()
@@ -526,6 +673,259 @@ impl ExternalCalculationRunner {
                     candidates
                 ))
             }
+        }
+    }
+
+    fn collect_required_columns_from_expr(
+        &self,
+        expr: &CompiledExpr,
+        current_foreign_form: Option<&str>,
+        form_ref_to_id: &HashMap<String, String>,
+        target_columns: &mut HashSet<String>,
+        foreign_columns: &mut HashMap<String, HashSet<String>>,
+    ) -> Result<()> {
+        match expr {
+            CompiledExpr::Literal(_) => {}
+            CompiledExpr::Variable(path) => {
+                let dotted = path.segments.join(".");
+                if path.originating {
+                    target_columns.insert(dotted);
+                } else if let Some(form_id) = current_foreign_form {
+                    foreign_columns
+                        .entry(form_id.to_string())
+                        .or_default()
+                        .insert(dotted);
+                } else {
+                    target_columns.insert(dotted);
+                }
+            }
+            CompiledExpr::Unary { expr, .. } => self.collect_required_columns_from_expr(
+                expr,
+                current_foreign_form,
+                form_ref_to_id,
+                target_columns,
+                foreign_columns,
+            )?,
+            CompiledExpr::Binary { left, right, .. } => {
+                self.collect_required_columns_from_expr(
+                    left,
+                    current_foreign_form,
+                    form_ref_to_id,
+                    target_columns,
+                    foreign_columns,
+                )?;
+                self.collect_required_columns_from_expr(
+                    right,
+                    current_foreign_form,
+                    form_ref_to_id,
+                    target_columns,
+                    foreign_columns,
+                )?;
+            }
+            CompiledExpr::Function {
+                upper_name, args, ..
+            } => {
+                if upper_name.as_ref() == "LOOKUP" {
+                    if let Some(form_ref) = Self::string_literal_arg(args, 0) {
+                        let form_id = form_ref_to_id.get(form_ref).with_context(|| {
+                            format!("missing resolved form id for '{}'", form_ref)
+                        })?;
+                        if let Some(criteria) = args.get(1) {
+                            self.collect_required_columns_from_expr(
+                                criteria,
+                                Some(form_id),
+                                form_ref_to_id,
+                                target_columns,
+                                foreign_columns,
+                            )?;
+                        }
+                        if let Some(expression) = args.get(2) {
+                            self.collect_required_columns_from_expr(
+                                expression,
+                                Some(form_id),
+                                form_ref_to_id,
+                                target_columns,
+                                foreign_columns,
+                            )?;
+                        }
+                    }
+                } else if upper_name.as_ref() == "AGGREGATE" {
+                    if let Some(form_ref) = Self::string_literal_arg(args, 1) {
+                        let form_id = form_ref_to_id.get(form_ref).with_context(|| {
+                            format!("missing resolved form id for '{}'", form_ref)
+                        })?;
+                        if let Some(criteria) = args.get(2) {
+                            self.collect_required_columns_from_expr(
+                                criteria,
+                                Some(form_id),
+                                form_ref_to_id,
+                                target_columns,
+                                foreign_columns,
+                            )?;
+                        }
+                        if let Some(expression) = args.get(3) {
+                            self.collect_required_columns_from_expr(
+                                expression,
+                                Some(form_id),
+                                form_ref_to_id,
+                                target_columns,
+                                foreign_columns,
+                            )?;
+                        }
+                    }
+                } else {
+                    for arg in args.iter() {
+                        self.collect_required_columns_from_expr(
+                            arg,
+                            current_foreign_form,
+                            form_ref_to_id,
+                            target_columns,
+                            foreign_columns,
+                        )?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_foreign_filter_sets_from_expr(
+        &self,
+        expr: &CompiledExpr,
+        form_ref_to_id: &HashMap<String, String>,
+        foreign_filter_sets: &mut HashMap<String, Vec<QueryRowsFilterSet>>,
+    ) -> Result<()> {
+        match expr {
+            CompiledExpr::Literal(_) | CompiledExpr::Variable(_) => {}
+            CompiledExpr::Unary { expr, .. } => self.collect_foreign_filter_sets_from_expr(
+                expr,
+                form_ref_to_id,
+                foreign_filter_sets,
+            )?,
+            CompiledExpr::Binary { left, right, .. } => {
+                self.collect_foreign_filter_sets_from_expr(
+                    left,
+                    form_ref_to_id,
+                    foreign_filter_sets,
+                )?;
+                self.collect_foreign_filter_sets_from_expr(
+                    right,
+                    form_ref_to_id,
+                    foreign_filter_sets,
+                )?;
+            }
+            CompiledExpr::Function {
+                upper_name, args, ..
+            } => {
+                let foreign_form_id = if upper_name.as_ref() == "LOOKUP" {
+                    Self::string_literal_arg(args, 0)
+                        .and_then(|form_ref| form_ref_to_id.get(form_ref))
+                        .cloned()
+                } else if upper_name.as_ref() == "AGGREGATE" {
+                    Self::string_literal_arg(args, 1)
+                        .and_then(|form_ref| form_ref_to_id.get(form_ref))
+                        .cloned()
+                } else {
+                    None
+                };
+
+                if let Some(form_id) = foreign_form_id {
+                    let criteria_idx = if upper_name.as_ref() == "LOOKUP" {
+                        1
+                    } else {
+                        2
+                    };
+                    if let Some(criteria_expr) = args.get(criteria_idx) {
+                        let filter_sets = Self::extract_filter_sets_from_criteria(criteria_expr);
+                        if !filter_sets.is_empty() {
+                            foreign_filter_sets
+                                .entry(form_id)
+                                .or_default()
+                                .extend(filter_sets);
+                        }
+                    }
+                }
+
+                for arg in args.iter() {
+                    self.collect_foreign_filter_sets_from_expr(
+                        arg,
+                        form_ref_to_id,
+                        foreign_filter_sets,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn merge_safe_foreign_filter_sets(
+        &self,
+        plans: &[FormulaExecutionPlan<'_>],
+    ) -> HashMap<String, Vec<QueryRowsFilterSet>> {
+        let mut by_form: HashMap<String, Vec<Vec<QueryRowsFilterSet>>> = HashMap::new();
+        for plan in plans {
+            for (form_id, sets) in &plan.foreign_filter_sets {
+                by_form
+                    .entry(form_id.clone())
+                    .or_default()
+                    .push(sets.clone());
+            }
+        }
+
+        let mut merged = HashMap::new();
+        for (form_id, set_groups) in by_form {
+            // Conservative guardrail: only apply when exactly one plan contributes sets
+            // for this foreign form, avoiding accidental over-restriction across formulas.
+            if set_groups.len() == 1 {
+                merged.insert(form_id, set_groups.into_iter().next().unwrap_or_default());
+            }
+        }
+        merged
+    }
+
+    fn extract_filter_sets_from_criteria(criteria: &CompiledExpr) -> Vec<QueryRowsFilterSet> {
+        fn gather(expr: &CompiledExpr, out: &mut Vec<QueryRowsFilterSet>) -> bool {
+            match expr {
+                CompiledExpr::Binary { left, op, right } => match op {
+                    aic::formulas::BinaryOp::And => gather(left, out) && gather(right, out),
+                    aic::formulas::BinaryOp::Eq => {
+                        let (var_side, lit_side) = match (left.as_ref(), right.as_ref()) {
+                            (CompiledExpr::Variable(path), CompiledExpr::Literal(v))
+                                if !path.originating =>
+                            {
+                                (path.segments.join("."), Some(v))
+                            }
+                            (CompiledExpr::Literal(v), CompiledExpr::Variable(path))
+                                if !path.originating =>
+                            {
+                                (path.segments.join("."), Some(v))
+                            }
+                            _ => (String::new(), None),
+                        };
+                        if let Some(lit) = lit_side {
+                            if var_side.is_empty() {
+                                return false;
+                            }
+                            if let Some(value) = literal_to_filter_value(lit) {
+                                out.push(QueryRowsFilterSet::new(var_side, vec![value]));
+                                return true;
+                            }
+                        }
+                        false
+                    }
+                    _ => false,
+                },
+                CompiledExpr::Literal(Value::Bool(true)) => true,
+                CompiledExpr::Literal(Value::String(s)) if s.trim().is_empty() => true,
+                _ => false,
+            }
+        }
+
+        let mut filter_sets = Vec::new();
+        if gather(criteria, &mut filter_sets) {
+            filter_sets
+        } else {
+            Vec::new()
         }
     }
 
@@ -575,5 +975,58 @@ impl ExternalCalculationRunner {
         );
 
         Ok(())
+    }
+}
+
+fn build_query_rows_request(
+    form_id: &str,
+    required_columns: &HashSet<String>,
+    filter_sets: Option<Vec<QueryRowsFilterSet>>,
+) -> QueryRowsRequest {
+    let mut columns = Vec::with_capacity(required_columns.len() + 1);
+    let mut id_column = QueryRowsColumn::new("@id".to_string());
+    id_column.expression = Some("_id".to_string());
+    columns.push(id_column);
+    for column_name in required_columns.iter().sorted() {
+        let mut column = QueryRowsColumn::new(column_name.clone());
+        column.expression = Some(column_name.clone());
+        columns.push(column);
+    }
+
+    let mut request = QueryRowsRequest::new(columns);
+    request.row_sources = Some(vec![QueryRowsRowSource::new(form_id.to_string())]);
+    request.filter_sets = filter_sets;
+    request
+}
+
+fn convert_query_rows(
+    rows: Vec<HashMap<String, serde_json::Value>>,
+    required_columns: &HashSet<String>,
+) -> Result<Vec<serde_json::Value>> {
+    let mut converted = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut map = serde_json::Map::new();
+        let id = row
+            .get("@id")
+            .cloned()
+            .context("query_rows row missing @id column")?;
+        map.insert("@id".to_string(), id);
+        for key in required_columns {
+            map.insert(
+                key.clone(),
+                row.get(key).cloned().unwrap_or(serde_json::Value::Null),
+            );
+        }
+        converted.push(serde_json::Value::Object(map));
+    }
+    Ok(converted)
+}
+
+fn literal_to_filter_value(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::String(v) => Some(v.clone()),
+        Value::Number(v) => Some(v.to_string()),
+        Value::Bool(v) => Some(v.to_string()),
     }
 }

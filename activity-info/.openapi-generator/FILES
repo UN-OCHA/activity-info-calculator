@@ -23,6 +23,11 @@ docs/FormTree.md
 docs/FormTreeEntry.md
 docs/Grant.md
 docs/OwnerRef.md
+docs/QueryRowsColumn.md
+docs/QueryRowsFilterSet.md
+docs/QueryRowsRequest.md
+docs/QueryRowsRowSource.md
+docs/QueryRowsSort.md
 docs/RecordUpdateDto.md
 docs/Resource.md
 docs/Role.md
@@ -60,6 +65,11 @@ src/models/form_tree_entry.rs
 src/models/grant.rs
 src/models/mod.rs
 src/models/owner_ref.rs
+src/models/query_rows_column.rs
+src/models/query_rows_filter_set.rs
+src/models/query_rows_request.rs
+src/models/query_rows_row_source.rs
+src/models/query_rows_sort.rs
 src/models/record_update_dto.rs
 src/models/resource.rs
 src/models/role.rs
