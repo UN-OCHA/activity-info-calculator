@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde_json::Value as JsonValue;
 
@@ -33,7 +35,10 @@ pub trait FormulaResolver {
 pub struct JsonResolver<'a> {
     current: &'a JsonValue,
     origin: &'a JsonValue,
-    foreign_by_form_id: Option<&'a HashMap<String, Vec<JsonValue>>>,
+    foreign_by_form_id: Option<&'a HashMap<String, Arc<Vec<JsonValue>>>>,
+    form_ref_to_id: Option<&'a HashMap<String, String>>,
+    lookup_memo: Option<&'a RefCell<HashMap<String, Value>>>,
+    aggregate_memo: Option<&'a RefCell<HashMap<String, Value>>>,
 }
 
 impl<'a> JsonResolver<'a> {
@@ -44,12 +49,42 @@ impl<'a> JsonResolver<'a> {
     pub fn new_with_foreign(
         current: &'a JsonValue,
         origin: Option<&'a JsonValue>,
-        foreign_by_form_id: Option<&'a HashMap<String, Vec<JsonValue>>>,
+        foreign_by_form_id: Option<&'a HashMap<String, Arc<Vec<JsonValue>>>>,
+    ) -> Self {
+        Self::new_with_context(current, origin, foreign_by_form_id, None)
+    }
+
+    pub fn new_with_context(
+        current: &'a JsonValue,
+        origin: Option<&'a JsonValue>,
+        foreign_by_form_id: Option<&'a HashMap<String, Arc<Vec<JsonValue>>>>,
+        form_ref_to_id: Option<&'a HashMap<String, String>>,
+    ) -> Self {
+        Self::new_with_context_and_memo(
+            current,
+            origin,
+            foreign_by_form_id,
+            form_ref_to_id,
+            None,
+            None,
+        )
+    }
+
+    pub fn new_with_context_and_memo(
+        current: &'a JsonValue,
+        origin: Option<&'a JsonValue>,
+        foreign_by_form_id: Option<&'a HashMap<String, Arc<Vec<JsonValue>>>>,
+        form_ref_to_id: Option<&'a HashMap<String, String>>,
+        lookup_memo: Option<&'a RefCell<HashMap<String, Value>>>,
+        aggregate_memo: Option<&'a RefCell<HashMap<String, Value>>>,
     ) -> Self {
         Self {
             current,
             origin: origin.unwrap_or(current),
             foreign_by_form_id,
+            form_ref_to_id,
+            lookup_memo,
+            aggregate_memo,
         }
     }
 }
@@ -88,26 +123,60 @@ impl FormulaResolver for JsonResolver<'_> {
         criteria: &CompiledExpr,
         expression: &CompiledExpr,
     ) -> Result<Value, FormulaError> {
-        let records = match self.foreign_by_form_id.and_then(|all| all.get(form_id)) {
+        let resolved_form_id = self
+            .form_ref_to_id
+            .and_then(|map| map.get(form_id))
+            .map(String::as_str)
+            .unwrap_or(form_id);
+        let records = match self
+            .foreign_by_form_id
+            .and_then(|all| all.get(resolved_form_id))
+        {
             Some(records) => records,
             None => {
-                tracing::debug!("lookup: no foreign records found for form_id={}", form_id);
+                tracing::debug!(
+                    "lookup: no foreign records found for form_ref={}, resolved_form_id={}",
+                    form_id,
+                    resolved_form_id
+                );
                 return Ok(Value::Null);
             }
         };
 
-        for record in records {
-            let scoped =
-                JsonResolver::new_with_foreign(record, Some(self.origin), self.foreign_by_form_id);
-            let criteria_value = evaluate_node(criteria, &scoped)?;
-            if !criteria_value.is_truthy() {
-                continue;
+        let memo_key = lookup_memo_key(resolved_form_id, criteria, expression);
+        if let (Some(key), Some(memo)) = (&memo_key, self.lookup_memo) {
+            if let Some(hit) = memo.borrow().get(key) {
+                return Ok(hit.clone());
+            }
+        }
+
+        let criteria_is_blank = is_blank_criteria_expr(criteria);
+        for record in records.iter() {
+            let scoped = JsonResolver::new_with_context_and_memo(
+                record,
+                Some(self.origin),
+                self.foreign_by_form_id,
+                self.form_ref_to_id,
+                self.lookup_memo,
+                self.aggregate_memo,
+            );
+            if !criteria_is_blank {
+                let criteria_value = evaluate_node(criteria, &scoped)?;
+                if !criteria_value.is_truthy() {
+                    continue;
+                }
             }
             let expression_value = evaluate_node(expression, &scoped)?;
+            if let (Some(key), Some(memo)) = (&memo_key, self.lookup_memo) {
+                memo.borrow_mut().insert(key.clone(), expression_value.clone());
+            }
             return Ok(expression_value);
         }
 
         tracing::debug!("lookup: no match for form_id={}", form_id);
+        if let (Some(key), Some(memo)) = (&memo_key, self.lookup_memo) {
+            memo.borrow_mut().insert(key.clone(), Value::Null);
+        }
         Ok(Value::Null)
     }
 
@@ -118,12 +187,21 @@ impl FormulaResolver for JsonResolver<'_> {
         criteria: &CompiledExpr,
         expression: &CompiledExpr,
     ) -> Result<Value, FormulaError> {
-        let records = match self.foreign_by_form_id.and_then(|all| all.get(form_id)) {
+        let resolved_form_id = self
+            .form_ref_to_id
+            .and_then(|map| map.get(form_id))
+            .map(String::as_str)
+            .unwrap_or(form_id);
+        let records = match self
+            .foreign_by_form_id
+            .and_then(|all| all.get(resolved_form_id))
+        {
             Some(records) => records,
             None => {
                 tracing::debug!(
-                    "aggregate: no foreign records found for form_id={}, function={}",
+                    "aggregate: no foreign records found for form_ref={}, resolved_form_id={}, function={}",
                     form_id,
+                    resolved_form_id,
                     function
                 );
                 return Ok(Value::Null);
@@ -131,15 +209,31 @@ impl FormulaResolver for JsonResolver<'_> {
         };
 
         let function = function.to_ascii_uppercase();
-        let mut values = Vec::new();
-        for record in records {
-            let scoped =
-                JsonResolver::new_with_foreign(record, Some(self.origin), self.foreign_by_form_id);
-            let criteria_value = evaluate_node(criteria, &scoped)?;
-            if criteria_value.is_truthy() {
-                let expression_value = evaluate_node(expression, &scoped)?;
-                values.push(expression_value);
+        let memo_key = aggregate_memo_key(&function, resolved_form_id, criteria, expression);
+        if let (Some(key), Some(memo)) = (&memo_key, self.aggregate_memo) {
+            if let Some(hit) = memo.borrow().get(key) {
+                return Ok(hit.clone());
             }
+        }
+        let criteria_is_blank = is_blank_criteria_expr(criteria);
+        let mut values = Vec::new();
+        for record in records.iter() {
+            let scoped = JsonResolver::new_with_context_and_memo(
+                record,
+                Some(self.origin),
+                self.foreign_by_form_id,
+                self.form_ref_to_id,
+                self.lookup_memo,
+                self.aggregate_memo,
+            );
+            if !criteria_is_blank {
+                let criteria_value = evaluate_node(criteria, &scoped)?;
+                if !criteria_value.is_truthy() {
+                    continue;
+                }
+            }
+            let expression_value = evaluate_node(expression, &scoped)?;
+            values.push(expression_value);
         }
 
         if values.is_empty() {
@@ -148,6 +242,9 @@ impl FormulaResolver for JsonResolver<'_> {
                 function,
                 form_id
             );
+            if let (Some(key), Some(memo)) = (&memo_key, self.aggregate_memo) {
+                memo.borrow_mut().insert(key.clone(), Value::Null);
+            }
             return Ok(Value::Null);
         }
 
@@ -173,7 +270,18 @@ impl FormulaResolver for JsonResolver<'_> {
                 )));
             }
         };
+        if let (Some(key), Some(memo)) = (&memo_key, self.aggregate_memo) {
+            memo.borrow_mut().insert(key.clone(), result.clone());
+        }
         Ok(result)
+    }
+}
+
+fn is_blank_criteria_expr(criteria: &CompiledExpr) -> bool {
+    match criteria {
+        CompiledExpr::Literal(Value::Null) => true,
+        CompiledExpr::Literal(Value::String(v)) => v.trim().is_empty(),
+        _ => false,
     }
 }
 
@@ -189,6 +297,47 @@ fn number(value: &Value) -> f64 {
         }
         Value::String(v) => v.parse::<f64>().unwrap_or(0.0),
         Value::Null => 0.0,
+    }
+}
+
+fn lookup_memo_key(
+    resolved_form_id: &str,
+    criteria: &CompiledExpr,
+    expression: &CompiledExpr,
+) -> Option<String> {
+    if contains_originating_ref(criteria) || contains_originating_ref(expression) {
+        return None;
+    }
+    Some(format!(
+        "lookup|{}|{:?}|{:?}",
+        resolved_form_id, criteria, expression
+    ))
+}
+
+fn aggregate_memo_key(
+    function: &str,
+    resolved_form_id: &str,
+    criteria: &CompiledExpr,
+    expression: &CompiledExpr,
+) -> Option<String> {
+    if contains_originating_ref(criteria) || contains_originating_ref(expression) {
+        return None;
+    }
+    Some(format!(
+        "aggregate|{}|{}|{:?}|{:?}",
+        function, resolved_form_id, criteria, expression
+    ))
+}
+
+fn contains_originating_ref(expr: &CompiledExpr) -> bool {
+    match expr {
+        CompiledExpr::Literal(_) => false,
+        CompiledExpr::Variable(path) => path.originating,
+        CompiledExpr::Unary { expr, .. } => contains_originating_ref(expr),
+        CompiledExpr::Binary { left, right, .. } => {
+            contains_originating_ref(left) || contains_originating_ref(right)
+        }
+        CompiledExpr::Function { args, .. } => args.iter().any(contains_originating_ref),
     }
 }
 

@@ -174,8 +174,12 @@ Function names are case-insensitive at parse time (normalized to uppercase for d
 
 - Arity: 3
 - Delegates to resolver: `resolver.lookup(...)`
+- In external calculations, `formId` may be either:
+  - exact form id, or
+  - unique prefix of a form label (resolved once before execution)
 - With `JsonResolver`, `formId` is looked up in preloaded foreign records.
 - `criteria` and `expression` are evaluated per foreign record.
+- Blank criteria is allowed by passing `""` (or `Null`), which means "match all records".
 - Returns the `expression` value for the first foreign record where `criteria` is truthy.
 - Inside foreign evaluation:
   - normal field refs read from the foreign record
@@ -185,8 +189,12 @@ Function names are case-insensitive at parse time (normalized to uppercase for d
 
 - Arity: 4
 - Delegates to resolver: `resolver.aggregate(...)`
+- In external calculations, `formId` may be either:
+  - exact form id, or
+  - unique prefix of a form label (resolved once before execution)
 - With `JsonResolver`, `formId` is looked up in preloaded foreign records.
 - `criteria` and `expression` are evaluated per foreign record.
+- Blank criteria is allowed by passing `""` (or `Null`), which means "match all records".
 - Supported aggregate functions: `SUM`, `COUNT`, `MIN`, `MAX`, `AVG`.
 - For matched foreign records:
   - `SUM`/`MIN`/`MAX`/`AVG` use numeric coercion rules
