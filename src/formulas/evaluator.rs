@@ -18,10 +18,13 @@ pub fn evaluate_compiled(
     compiled: &CompiledExpression,
     resolver: &dyn FormulaResolver,
 ) -> Result<Value, FormulaError> {
-    eval(&compiled.root, resolver)
+    evaluate_node(&compiled.root, resolver)
 }
 
-fn eval(node: &CompiledExpr, resolver: &dyn FormulaResolver) -> Result<Value, FormulaError> {
+pub(crate) fn evaluate_node(
+    node: &CompiledExpr,
+    resolver: &dyn FormulaResolver,
+) -> Result<Value, FormulaError> {
     match node {
         CompiledExpr::Literal(value) => Ok(value.clone()),
         CompiledExpr::Variable(path) => {
@@ -40,9 +43,10 @@ fn eval_unary(
     expr: &CompiledExpr,
     resolver: &dyn FormulaResolver,
 ) -> Result<Value, FormulaError> {
-    let value = eval(expr, resolver)?;
+    let value = evaluate_node(expr, resolver)?;
     match op {
         UnaryOp::Not => Ok(Value::Bool(!truthy(&value))),
+        UnaryOp::Neg => Ok(Value::Number(-number(&value))),
     }
 }
 
@@ -52,27 +56,27 @@ fn eval_binary(
     right: &CompiledExpr,
     resolver: &dyn FormulaResolver,
 ) -> Result<Value, FormulaError> {
-    let left_value = eval(left, resolver)?;
+    let left_value = evaluate_node(left, resolver)?;
 
     match op {
         BinaryOp::And => {
             if !truthy(&left_value) {
                 return Ok(Value::Bool(false));
             }
-            let right_value = eval(right, resolver)?;
+            let right_value = evaluate_node(right, resolver)?;
             return Ok(Value::Bool(truthy(&right_value)));
         }
         BinaryOp::Or => {
             if truthy(&left_value) {
                 return Ok(Value::Bool(true));
             }
-            let right_value = eval(right, resolver)?;
+            let right_value = evaluate_node(right, resolver)?;
             return Ok(Value::Bool(truthy(&right_value)));
         }
         _ => {}
     }
 
-    let right_value = eval(right, resolver)?;
+    let right_value = evaluate_node(right, resolver)?;
     match op {
         BinaryOp::Add => Ok(Value::Number(number(&left_value) + number(&right_value))),
         BinaryOp::Sub => Ok(Value::Number(number(&left_value) - number(&right_value))),
@@ -116,18 +120,18 @@ fn eval_function(
 
     match upper_name {
         "IF" => {
-            let condition = eval(&args[0], resolver)?;
+            let condition = evaluate_node(&args[0], resolver)?;
             if truthy(&condition) {
-                eval(&args[1], resolver)
+                evaluate_node(&args[1], resolver)
             } else if args.len() == 3 {
-                eval(&args[2], resolver)
+                evaluate_node(&args[2], resolver)
             } else {
                 Ok(Value::Null)
             }
         }
         "COALESCE" => {
             for arg in args {
-                let value = eval(arg, resolver)?;
+                let value = evaluate_node(arg, resolver)?;
                 if !matches!(value, Value::Null)
                     && !matches!(value, Value::String(ref s) if s.is_empty())
                 {
@@ -137,27 +141,27 @@ fn eval_function(
             Ok(Value::Null)
         }
         "ISBLANK" => {
-            let value = eval(&args[0], resolver)?;
+            let value = evaluate_node(&args[0], resolver)?;
             Ok(Value::Bool(
                 matches!(value, Value::Null)
                     || matches!(value, Value::String(ref s) if s.is_empty()),
             ))
         }
         "ISNUMBER" => Ok(Value::Bool(matches!(
-            eval(&args[0], resolver)?,
+            evaluate_node(&args[0], resolver)?,
             Value::Number(_)
         ))),
         "SUM" => {
             let mut total = 0.0;
             for arg in args {
-                total += number(&eval(arg, resolver)?);
+                total += number(&evaluate_node(arg, resolver)?);
             }
             Ok(Value::Number(total))
         }
         "COUNT" => {
             let mut count = 0;
             for arg in args {
-                let value = eval(arg, resolver)?;
+                let value = evaluate_node(arg, resolver)?;
                 if !matches!(value, Value::Null)
                     && !matches!(value, Value::String(ref s) if s.is_empty())
                 {
@@ -169,22 +173,18 @@ fn eval_function(
         "CONCAT" => {
             let mut out = String::new();
             for arg in args {
-                out.push_str(&as_string(&eval(arg, resolver)?));
+                out.push_str(&as_string(&evaluate_node(arg, resolver)?));
             }
             Ok(Value::String(out))
         }
         "LOOKUP" => {
-            let form_id = as_string(&eval(&args[0], resolver)?);
-            let criteria = eval(&args[1], resolver)?;
-            let expression = eval(&args[2], resolver)?;
-            Ok(resolver.lookup(&form_id, &criteria, &expression))
+            let form_id = as_string(&evaluate_node(&args[0], resolver)?);
+            resolver.lookup(&form_id, &args[1], &args[2])
         }
         "AGGREGATE" => {
-            let function = as_string(&eval(&args[0], resolver)?);
-            let form_id = as_string(&eval(&args[1], resolver)?);
-            let criteria = eval(&args[2], resolver)?;
-            let expression = eval(&args[3], resolver)?;
-            Ok(resolver.aggregate(&function, &form_id, &criteria, &expression))
+            let function = as_string(&evaluate_node(&args[0], resolver)?);
+            let form_id = as_string(&evaluate_node(&args[1], resolver)?);
+            resolver.aggregate(&function, &form_id, &args[2], &args[3])
         }
         _ => Err(FormulaError::UnknownFunction {
             name: upper_name.to_string(),

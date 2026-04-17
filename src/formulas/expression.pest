@@ -6,7 +6,8 @@ logical_or  = { logical_and ~ (or_op ~ logical_and)* }
 logical_and = { comparison ~ (and_op ~ comparison)* }
 comparison  = { sum ~ (comp_op ~ sum)? }
 sum         = { product ~ (add_op ~ product)* }
-product     = { atom ~ (mul_op ~ atom)* }
+product     = { unary ~ (mul_op ~ unary)* }
+unary       = { not_op | neg_op | atom }
 
 atom = _{
     function_call
@@ -14,7 +15,6 @@ atom = _{
     | boolean
     | number
     | string
-    | not_op
     | "(" ~ expr ~ ")"
 }
 
@@ -34,4 +34,5 @@ and_op   = { "&&" }
 add_op   = { "+" | "-" }
 mul_op   = { "*" | "/" }
 comp_op  = { "==" | "!=" | "<=" | ">=" | "<" | ">" }
-not_op   = { "!" ~ atom }
+not_op   = { "!" ~ unary }
+neg_op   = { "-" ~ unary }

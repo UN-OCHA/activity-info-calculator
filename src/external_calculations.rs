@@ -1,12 +1,15 @@
 use crate::utils;
 use activity_info_sdk::apis::{Api, ApiClient, Error as ApiError};
-use activity_info_sdk::models::{DatabaseTree, RecordUpdateDto, Resource, UpdateFormRecordsDto};
-use aic::formulas::{evaluate_compiled, value_to_json, FormulaCache, JsonResolver};
+use activity_info_sdk::models::{DatabaseTree, RecordUpdateDto, UpdateFormRecordsDto};
+use aic::formulas::{
+    evaluate_compiled, value_to_json, CompiledExpr, CompiledExpression, FormulaCache, JsonResolver,
+    Value,
+};
 use anyhow::{Context, Result};
 use itertools::Itertools;
 use serde::{Deserialize, Serialize};
 use std::cmp::PartialEq;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 const CALCULATION_FORMULAS_FORM_PREFIX: &str = "0.3.4";
@@ -57,8 +60,6 @@ pub struct ExternalCalculationRunner {
     db_tree: DatabaseTree,
     /// ActivityInfo client
     api_client: Arc<ApiClient>,
-    /// Form label -> form id mapping
-    form_ids: HashMap<String, String>,
     /// Caches compiled formulas to avoid recompiling repeated expressions.
     formula_cache: FormulaCache,
 }
@@ -75,7 +76,6 @@ impl ExternalCalculationRunner {
         Ok(Self {
             api_client,
             db_tree,
-            form_ids: HashMap::new(),
             formula_cache: FormulaCache::default(),
         })
     }
@@ -91,9 +91,6 @@ impl ExternalCalculationRunner {
             "will process {} external calculations",
             external_records.len()
         );
-
-        self.preload_form_ids(&external_records)?;
-        tracing::info!("preloaded {} linked forms", self.form_ids.len());
 
         for (form_label, form_records) in self.group_records_by_form(external_records) {
             self.process_form_records(form_label.as_str(), form_records.as_slice())
@@ -165,27 +162,6 @@ impl ExternalCalculationRunner {
         Ok(records)
     }
 
-    /// Load form ids referenced by formulas for quick retrieval during processing.
-    fn preload_form_ids(&mut self, records: &[&CalculationFormulaRecord]) -> Result<()> {
-        let forms: Vec<&Resource> = records
-            .iter()
-            .map(|record| record.form_label.clone())
-            .unique()
-            .map(|label| {
-                self.db_tree
-                    .resources
-                    .iter()
-                    .find(|res| res.label == label)
-                    .context(format!("could not find form {}", label))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-
-        for form in forms {
-            self.form_ids.insert(form.label.clone(), form.id.clone());
-        }
-        Ok(())
-    }
-
     /// Executes all external formulas for a single target form.
     ///
     /// For each formula row:
@@ -198,10 +174,12 @@ impl ExternalCalculationRunner {
         form_label: &str,
         formulas: &[&CalculationFormulaRecord],
     ) -> Result<()> {
-        let form_id = self
-            .form_ids
-            .get(form_label)
-            .with_context(|| format!("could not find cached form id for {}", form_label))?;
+        let form = self
+            .db_tree
+            .resources
+            .iter()
+            .find(|&res| res.label == form_label)
+            .with_context(|| format!("could not find cached form for {}", form_label))?;
 
         for formula_record in formulas {
             let filter = self
@@ -221,21 +199,32 @@ impl ExternalCalculationRunner {
             for repeat_idx in 0..formula_record.repeat {
                 let exec_ctx = FormulaExecutionContext {
                     form_label,
-                    form_id,
+                    form_id: form.id.as_str(),
                     formula_record,
                     repeat_idx,
                 };
                 let records = self
                     .api_client
                     .default_api()
-                    .get_form_get(form_id.as_str())
+                    .get_form_get(form.id.as_str())
                     .await
                     .context(format!(
                         "could not retrieve form records for {}",
                         form_label
                     ))?;
-                let updates =
-                    self.build_updates(&exec_ctx, &records, filter.as_ref(), formula.as_ref())?;
+                let foreign_form_ids =
+                    self.collect_referenced_form_ids(filter.as_ref(), formula.as_ref());
+                let foreign_records = self
+                    .fetch_foreign_records(&foreign_form_ids)
+                    .await
+                    .context("failed to fetch foreign records for formula evaluation")?;
+                let updates = self.build_updates(
+                    &exec_ctx,
+                    &records,
+                    filter.as_ref(),
+                    formula.as_ref(),
+                    &foreign_records,
+                )?;
                 self.apply_updates(&exec_ctx, updates).await?;
             }
         }
@@ -248,15 +237,16 @@ impl ExternalCalculationRunner {
         &self,
         exec_ctx: &FormulaExecutionContext,
         records: &[serde_json::Value],
-        filter: &aic::formulas::CompiledExpression,
-        formula: &aic::formulas::CompiledExpression,
+        filter: &CompiledExpression,
+        formula: &CompiledExpression,
+        foreign_records: &HashMap<String, Vec<serde_json::Value>>,
     ) -> Result<Vec<RecordUpdateDto>> {
         let target = format!("{}_ECALC", exec_ctx.formula_record.field_code);
         let mut updates_by_record: HashMap<String, HashMap<String, serde_json::Value>> =
             HashMap::new();
 
         for record_json in records {
-            let resolver = JsonResolver::new(record_json, None);
+            let resolver = JsonResolver::new_with_foreign(record_json, None, Some(foreign_records));
             let should_apply =
                 evaluate_compiled(filter, &resolver).context("failed to evaluate filter")?;
 
@@ -290,6 +280,72 @@ impl ExternalCalculationRunner {
                 RecordUpdateDto::new(exec_ctx.form_id.to_string(), record_id, fields)
             })
             .collect())
+    }
+
+    fn collect_referenced_form_ids(
+        &self,
+        filter: &CompiledExpression,
+        formula: &CompiledExpression,
+    ) -> HashSet<String> {
+        let mut form_ids = HashSet::new();
+        self.collect_form_ids_from_expr(&filter.root, &mut form_ids);
+        self.collect_form_ids_from_expr(&formula.root, &mut form_ids);
+        form_ids
+    }
+
+    fn collect_form_ids_from_expr(&self, expr: &CompiledExpr, form_ids: &mut HashSet<String>) {
+        match expr {
+            CompiledExpr::Literal(_) | CompiledExpr::Variable(_) => {}
+            CompiledExpr::Unary { expr, .. } => self.collect_form_ids_from_expr(expr, form_ids),
+            CompiledExpr::Binary { left, right, .. } => {
+                self.collect_form_ids_from_expr(left, form_ids);
+                self.collect_form_ids_from_expr(right, form_ids);
+            }
+            CompiledExpr::Function {
+                upper_name, args, ..
+            } => {
+                if upper_name.as_ref() == "LOOKUP" {
+                    if let Some(form_id) = Self::string_literal_arg(args, 0) {
+                        form_ids.insert(form_id.to_string());
+                    }
+                } else if upper_name.as_ref() == "AGGREGATE" {
+                    if let Some(form_id) = Self::string_literal_arg(args, 1) {
+                        form_ids.insert(form_id.to_string());
+                    }
+                }
+                for arg in args.iter() {
+                    self.collect_form_ids_from_expr(arg, form_ids);
+                }
+            }
+        }
+    }
+
+    fn string_literal_arg(args: &[CompiledExpr], idx: usize) -> Option<&str> {
+        let arg = args.get(idx)?;
+        if let CompiledExpr::Literal(Value::String(value)) = arg {
+            Some(value.as_str())
+        } else {
+            None
+        }
+    }
+
+    async fn fetch_foreign_records(
+        &self,
+        form_ids: &HashSet<String>,
+    ) -> Result<HashMap<String, Vec<serde_json::Value>>> {
+        let mut foreign_records = HashMap::new();
+        for form_id in form_ids {
+            let records = self
+                .api_client
+                .default_api()
+                .get_form_get(form_id.as_str())
+                .await
+                .with_context(|| {
+                    format!("could not retrieve foreign form records for {}", form_id)
+                })?;
+            foreign_records.insert(form_id.clone(), records);
+        }
+        Ok(foreign_records)
     }
 
     /// Sends computed updates to ActivityInfo and logs repeat-aware progress.

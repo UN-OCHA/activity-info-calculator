@@ -7,7 +7,7 @@ mod resolver;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-pub use compiled::{compile_expression, CompiledExpression};
+pub use compiled::{compile_expression, CompiledExpr, CompiledExpression};
 pub use error::FormulaError;
 pub use evaluator::evaluate_compiled;
 pub use parser::{parse_expression, BinaryOp, Expr, UnaryOp, Value};

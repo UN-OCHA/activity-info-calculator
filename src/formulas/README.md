@@ -51,18 +51,18 @@ Prefix with `@` to resolve from origin data:
 
 - `@IND.MM.REFCODE`
 
-### Important: nested-object traversal is not supported
+Resolver behavior supports both styles:
 
-Resolver behavior is **flat-key only**:
-
-- `IND.MM.AGE` resolves by direct key lookup of `"IND.MM.AGE"`
-- It does **not** traverse nested JSON objects like `{ "IND": { "MM": { "AGE": ... }}}`
+- Prefer direct flat-key lookup first (for example key `"IND.MM.AGE"`).
+- If not found, fallback to nested traversal by path segments
+  (for example `{ "IND": { "MM": { "AGE": ... }}}`).
 
 ## Operators
 
 ### Unary
 
 - `!expr`
+- `-expr`
 
 ### Arithmetic
 
@@ -92,7 +92,8 @@ From lowest to highest:
 3. comparisons (`==`, `!=`, `<`, `>`, `<=`, `>=`)
 4. `+`, `-`
 5. `*`, `/`
-6. atoms (literals, variables, function calls, unary `!`, parenthesized expressions)
+6. unary (`!`, unary `-`)
+7. atoms (literals, variables, function calls, parenthesized expressions)
 
 Use parentheses for explicit grouping.
 
@@ -173,13 +174,24 @@ Function names are case-insensitive at parse time (normalized to uppercase for d
 
 - Arity: 3
 - Delegates to resolver: `resolver.lookup(...)`
-- Default resolver implementation returns `Null` unless overridden
+- With `JsonResolver`, `formId` is looked up in preloaded foreign records.
+- `criteria` and `expression` are evaluated per foreign record.
+- Returns the `expression` value for the first foreign record where `criteria` is truthy.
+- Inside foreign evaluation:
+  - normal field refs read from the foreign record
+  - `@FIELD` reads from the originating/current record
 
 ### `AGGREGATE(function, formId, criteria, expression)`
 
 - Arity: 4
 - Delegates to resolver: `resolver.aggregate(...)`
-- Default resolver implementation returns `Null` unless overridden
+- With `JsonResolver`, `formId` is looked up in preloaded foreign records.
+- `criteria` and `expression` are evaluated per foreign record.
+- Supported aggregate functions: `SUM`, `COUNT`, `MIN`, `MAX`, `AVG`.
+- For matched foreign records:
+  - `SUM`/`MIN`/`MAX`/`AVG` use numeric coercion rules
+  - `COUNT` returns number of matched records
+- Unknown aggregate function returns an eval error.
 
 ## Error Behavior
 
@@ -198,7 +210,6 @@ Use `get_or_compile(formula)` to avoid recompiling repeated formulas.
 
 ## Current Non-Goals / Limitations
 
-- No nested-object path traversal for variable resolution
 - No array/object runtime values in `Value` (JSON arrays/objects map to `Null`)
 - No user-defined functions
 - No implicit locale-aware parsing/formatting rules

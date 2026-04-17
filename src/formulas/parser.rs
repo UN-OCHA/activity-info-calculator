@@ -30,6 +30,7 @@ impl Value {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnaryOp {
     Not,
+    Neg,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +97,7 @@ fn build_expr(pair: Pair<'_, Rule>) -> Result<Expr, FormulaError> {
         Rule::comparison => fold_binary(pair, build_comparison_op, build_expr),
         Rule::sum => fold_binary(pair, build_sum_op, build_expr),
         Rule::product => fold_binary(pair, build_product_op, build_expr),
+        Rule::unary => build_expr(single_inner(pair)?),
         Rule::atom => build_expr(single_inner(pair)?),
         Rule::number => Ok(Expr::Literal(Value::Number(
             pair.as_str()
@@ -110,6 +112,7 @@ fn build_expr(pair: Pair<'_, Rule>) -> Result<Expr, FormulaError> {
         Rule::dotted_name => parse_dotted_name(pair),
         Rule::function_call => parse_function_call(pair),
         Rule::not_op => parse_not(pair),
+        Rule::neg_op => parse_neg(pair),
         _ => Err(FormulaError::Parse {
             message: format!("unsupported grammar rule: {:?}", pair.as_rule()),
             position: pair.as_span().start(),
@@ -309,6 +312,20 @@ fn parse_not(pair: Pair<'_, Rule>) -> Result<Expr, FormulaError> {
         })?;
     Ok(Expr::Unary {
         op: UnaryOp::Not,
+        expr: Box::new(build_expr(operand)?),
+    })
+}
+
+fn parse_neg(pair: Pair<'_, Rule>) -> Result<Expr, FormulaError> {
+    let operand = pair
+        .into_inner()
+        .next()
+        .ok_or_else(|| FormulaError::Parse {
+            message: "missing operand for negation operator".to_string(),
+            position: 0,
+        })?;
+    Ok(Expr::Unary {
+        op: UnaryOp::Neg,
         expr: Box::new(build_expr(operand)?),
     })
 }
