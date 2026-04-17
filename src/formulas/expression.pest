@@ -1,0 +1,37 @@
+WHITESPACE = _{ " " | "\t" | "\r" | "\n" }
+
+expr = { logical_or }
+
+logical_or  = { logical_and ~ (or_op ~ logical_and)* }
+logical_and = { comparison ~ (and_op ~ comparison)* }
+comparison  = { sum ~ (comp_op ~ sum)? }
+sum         = { product ~ (add_op ~ product)* }
+product     = { atom ~ (mul_op ~ atom)* }
+
+atom = _{
+    function_call
+    | dotted_name
+    | boolean
+    | number
+    | string
+    | not_op
+    | "(" ~ expr ~ ")"
+}
+
+function_call = { name ~ "(" ~ (expr ~ ("," ~ expr)*)? ~ ")" }
+dotted_name   = { originating? ~ name ~ ("." ~ name)* }
+
+originating = { "@" }
+name        = @{ ASCII_ALPHA ~ (ASCII_ALPHANUMERIC | "_")* }
+number      = @{ "-"? ~ ASCII_DIGIT+ ~ ("." ~ ASCII_DIGIT+)? }
+boolean     = { "true" | "false" }
+string      = ${ "\"" ~ inner_str ~ "\"" }
+inner_str   = @{ (!("\"" | "\\") ~ ANY)* ~ (escape ~ inner_str)? }
+escape      = @{ "\\" ~ ("\"" | "\\" | "n" | "r" | "t") }
+
+or_op    = { "||" }
+and_op   = { "&&" }
+add_op   = { "+" | "-" }
+mul_op   = { "*" | "/" }
+comp_op  = { "==" | "!=" | "<=" | ">=" | "<" | ">" }
+not_op   = { "!" ~ atom }
