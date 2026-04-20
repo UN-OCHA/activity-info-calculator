@@ -1,6 +1,5 @@
 /target
 .env
-crates/aic_cfw/build
 .cargo-home/
 .cargo-tools/
 .idea/
