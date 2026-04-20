@@ -39,6 +39,7 @@ async fn main() -> Result<()> {
     let tick_rate = Duration::from_millis(200);
     let mut should_quit = false;
     while !should_quit {
+        app.poll_refresh_task().await?;
         terminal.draw(|f| ui::render(f, &app))?;
 
         if event::poll(tick_rate)? {
@@ -75,12 +76,13 @@ async fn main() -> Result<()> {
 
                 match key.code {
                     KeyCode::Char('q') => should_quit = true,
-                    KeyCode::Char('r') => app.refresh_data().await?,
+                    KeyCode::Char('r') => app.request_refresh(),
                     KeyCode::Down | KeyCode::Char('j') => app.next_row(),
                     KeyCode::Up | KeyCode::Char('k') => app.previous_row(),
                     KeyCode::Left | KeyCode::Char('h') => app.previous_column(),
                     KeyCode::Right | KeyCode::Char('l') => app.next_column(),
                     KeyCode::Char(' ') => app.toggle_selected_database(),
+                    KeyCode::Char('d') | KeyCode::Delete => app.mark_selected_database_for_removal(),
                     KeyCode::Char('s') => app.save_registration().await?,
                     KeyCode::Char('c') => app.open_cron_editor(),
                     KeyCode::Char('p') => app.open_picker(),
@@ -95,7 +97,7 @@ async fn main() -> Result<()> {
         }
 
         if app.should_auto_refresh() {
-            app.refresh_data().await?;
+            app.request_refresh();
         }
     }
 

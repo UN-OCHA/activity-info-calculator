@@ -1,14 +1,25 @@
 use crate::services::activityinfo::ActivityInfoService;
 use crate::services::cloudflare::CloudflareService;
+use crate::services::cloudflare::ExecutionMarkersResult;
 use crate::state::{build_time_windows, project_rows, RunRecord, RunStatus, SchedulerConfig, SchedulerSnapshot, SchedulerState};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use std::collections::HashSet;
+use tokio::task::JoinHandle;
 
 const WINDOW_COUNT: usize = 24;
 const FUTURE_LOOKAHEAD_SLOTS: usize = 3;
 const GLOBAL_EXECUTION_ROW_ID: &str = "__cloudflare_worker_executions__";
 const GLOBAL_EXECUTION_ROW_NAME: &str = "Cloudflare Worker executions";
+const REFRESH_SPINNER_FRAMES: [char; 4] = ['|', '/', '-', '\\'];
+
+struct RefreshFetch {
+    all_databases: Vec<(String, String)>,
+    snapshot: SchedulerSnapshot,
+    cloudflare_cadence: Option<String>,
+    cloudflare_runs_result: Result<ExecutionMarkersResult>,
+    now: DateTime<Utc>,
+}
 
 pub struct App {
     pub state: SchedulerState,
@@ -28,6 +39,8 @@ pub struct App {
     pub logs_title: String,
     pub logs_lines: Vec<String>,
     pub logs_scroll: usize,
+    refresh_task: Option<JoinHandle<Result<RefreshFetch>>>,
+    refresh_spinner_frame: usize,
 }
 
 impl App {
@@ -50,28 +63,103 @@ impl App {
             logs_title: String::new(),
             logs_lines: Vec::new(),
             logs_scroll: 0,
+            refresh_task: None,
+            refresh_spinner_frame: 0,
         })
     }
 
     pub async fn refresh_data(&mut self) -> Result<()> {
-        self.all_databases = self.activityinfo.list_databases().await?;
-        let snapshot = self.cloudflare.fetch_snapshot(WINDOW_COUNT).await?;
-        if let Some(cadence) = self.cloudflare.fetch_cloudflare_cadence().await? {
-            self.state.cadence = cadence;
+        let fetched = Self::fetch_refresh_data(self.activityinfo.clone(), self.cloudflare.clone()).await?;
+        self.apply_refresh_data(fetched)?;
+        self.last_poll = Some(Utc::now());
+        Ok(())
+    }
+
+    pub fn request_refresh(&mut self) {
+        if self.refresh_task.is_some() {
+            return;
         }
-        let now = Utc::now();
-        let interval_minutes = self.cadence_interval_minutes();
-        self.state.windows = build_time_windows(now, WINDOW_COUNT, interval_minutes, FUTURE_LOOKAHEAD_SLOTS);
-        let cloudflare_runs_result = self
-            .cloudflare
+        let activityinfo = self.activityinfo.clone();
+        let cloudflare = self.cloudflare.clone();
+        self.state.message = "Refreshing data from ActivityInfo + Cloudflare...".to_string();
+        self.refresh_spinner_frame = 0;
+        self.refresh_task = Some(tokio::spawn(async move {
+            Self::fetch_refresh_data(activityinfo, cloudflare).await
+        }));
+    }
+
+    pub async fn poll_refresh_task(&mut self) -> Result<()> {
+        if let Some(task) = self.refresh_task.as_ref() {
+            if !task.is_finished() {
+                self.refresh_spinner_frame = (self.refresh_spinner_frame + 1) % REFRESH_SPINNER_FRAMES.len();
+                return Ok(());
+            }
+        } else {
+            return Ok(());
+        }
+
+        let task = self.refresh_task.take().expect("refresh task exists");
+        let fetched = task
+            .await
+            .context("refresh task join error")??;
+        self.apply_refresh_data(fetched)?;
+        self.last_poll = Some(Utc::now());
+        Ok(())
+    }
+
+    pub fn is_refreshing(&self) -> bool {
+        self.refresh_task.is_some()
+    }
+
+    pub fn refresh_spinner_char(&self) -> Option<char> {
+        self.is_refreshing()
+            .then_some(REFRESH_SPINNER_FRAMES[self.refresh_spinner_frame])
+    }
+
+    async fn fetch_refresh_data(
+        activityinfo: ActivityInfoService,
+        cloudflare: CloudflareService,
+    ) -> Result<RefreshFetch> {
+        let all_databases = activityinfo.list_databases().await?;
+        let snapshot = cloudflare.fetch_snapshot(WINDOW_COUNT).await?;
+        let cloudflare_cadence = cloudflare.fetch_cloudflare_cadence().await?;
+        let interval_minutes = Self::cadence_interval_from_expr(
+            cloudflare_cadence
+                .as_deref()
+                .unwrap_or("*/5 * * * *"),
+        );
+        let cloudflare_runs_result = cloudflare
             .fetch_recent_execution_markers(interval_minutes, WINDOW_COUNT)
             .await;
+        Ok(RefreshFetch {
+            all_databases,
+            snapshot,
+            cloudflare_cadence,
+            cloudflare_runs_result,
+            now: Utc::now(),
+        })
+    }
+
+    fn apply_refresh_data(&mut self, fetched: RefreshFetch) -> Result<()> {
+        self.all_databases = fetched.all_databases;
+        if let Some(cadence) = fetched.cloudflare_cadence {
+            self.state.cadence = cadence;
+        }
+        let now = fetched.now;
+        let snapshot = fetched.snapshot;
+        let cloudflare_runs_result = fetched.cloudflare_runs_result;
+        let interval_minutes = self.cadence_interval_minutes();
+        self.state.windows = build_time_windows(now, WINDOW_COUNT, interval_minutes, FUTURE_LOOKAHEAD_SLOTS);
         let snapshot_markers = Self::derive_markers_from_snapshot(&snapshot);
         let cloudflare_runs = match &cloudflare_runs_result {
             Ok(runs) => runs.markers.clone(),
             Err(_) => snapshot_markers.clone(),
         };
-        let merged = self.merge_cloudflare_runs(snapshot, &cloudflare_runs);
+        let cloudflare_db_runs = match &cloudflare_runs_result {
+            Ok(runs) => runs.db_markers.clone(),
+            Err(_) => std::collections::HashMap::new(),
+        };
+        let merged = self.merge_cloudflare_runs(snapshot, &cloudflare_runs, &cloudflare_db_runs);
         let latest_slot_ts = merged
             .runs
             .iter()
@@ -135,7 +223,6 @@ impl App {
                 Self::compact_footer_field(msg.as_str(), 110)
             }
         };
-        self.last_poll = Some(now);
         Ok(())
     }
 
@@ -216,6 +303,26 @@ impl App {
         }
     }
 
+    pub fn mark_selected_database_for_removal(&mut self) {
+        if self.logs_open || self.picker_open || self.state.rows.is_empty() {
+            return;
+        }
+        let selected_idx = self.state.selected_row.min(self.state.rows.len().saturating_sub(1));
+        let Some(row) = self.state.rows.get_mut(selected_idx) else {
+            return;
+        };
+        if row.database_id == GLOBAL_EXECUTION_ROW_ID {
+            self.state.message = "Global execution row cannot be removed".to_string();
+            return;
+        }
+        row.is_selected = false;
+        row.is_registered = false;
+        self.state.message = format!(
+            "Marked {} for removal. Press s to save.",
+            row.database_name
+        );
+    }
+
     pub fn select_all(&mut self) {
         if self.logs_open {
             return;
@@ -271,10 +378,10 @@ impl App {
             self.cadence_interval_minutes(),
             FUTURE_LOOKAHEAD_SLOTS,
         );
-        for row in &mut self.state.rows {
-            row.is_registered = updated.database_ids.iter().any(|id| id == &row.database_id);
-            row.is_selected = row.is_registered;
+        if let Some(snapshot) = self.last_snapshot.as_mut() {
+            snapshot.config.database_ids = updated.database_ids.clone();
         }
+        self.rebuild_visible_rows(updated.database_ids.as_slice());
         self.state.message = format!("Saved {} registered database(s)", updated.database_ids.len());
         Ok(())
     }
@@ -395,9 +502,14 @@ impl App {
         self.logs_lines = vec!["Loading logs...".to_string()];
         let interval_minutes = self.cadence_interval_minutes();
         let slot_start = window.slot_start;
+        let selected_db_id = if row.database_id == GLOBAL_EXECUTION_ROW_ID {
+            None
+        } else {
+            Some(row.database_id.as_str())
+        };
         match self
             .cloudflare
-            .fetch_execution_logs_for_slot(slot_start, interval_minutes)
+            .fetch_execution_logs_for_slot(slot_start, interval_minutes, selected_db_id)
             .await
         {
             Ok(result) => {
@@ -534,12 +646,11 @@ impl App {
     }
 
     fn cadence_interval_minutes(&self) -> i64 {
-        let minute_field = self
-            .state
-            .cadence
-            .split_whitespace()
-            .next()
-            .unwrap_or("*");
+        Self::cadence_interval_from_expr(self.state.cadence.as_str())
+    }
+
+    fn cadence_interval_from_expr(cadence_expr: &str) -> i64 {
+        let minute_field = cadence_expr.split_whitespace().next().unwrap_or("*");
         if let Some(step) = minute_field.strip_prefix("*/") {
             if let Ok(parsed) = step.parse::<i64>() {
                 return parsed.max(1);
@@ -552,6 +663,7 @@ impl App {
         &self,
         mut snapshot: SchedulerSnapshot,
         markers: &[(DateTime<Utc>, RunStatus)],
+        db_markers: &std::collections::HashMap<String, Vec<(DateTime<Utc>, RunStatus)>>,
     ) -> SchedulerSnapshot {
         let mut runs_by_slot = std::collections::HashMap::<i64, usize>::new();
         for (idx, run) in snapshot.runs.iter().enumerate() {
@@ -575,10 +687,23 @@ impl App {
             let run = &mut snapshot.runs[run_idx];
             run.per_database
                 .insert(GLOBAL_EXECUTION_ROW_ID.to_string(), *status);
-            for db_id in &snapshot.config.database_ids {
-                run.per_database
-                    .entry(db_id.clone())
-                    .or_insert(*status);
+        }
+        for (db_id, db_runs) in db_markers {
+            for (ts, status) in db_runs {
+                let slot_epoch_ms = self.floor_timestamp_to_slot(ts).timestamp_millis();
+                let run_idx = if let Some(existing) = runs_by_slot.get(&slot_epoch_ms).copied() {
+                    existing
+                } else {
+                    snapshot.runs.push(RunRecord {
+                        slot_epoch_ms,
+                        per_database: std::collections::HashMap::new(),
+                    });
+                    let idx = snapshot.runs.len() - 1;
+                    runs_by_slot.insert(slot_epoch_ms, idx);
+                    idx
+                };
+                let run = &mut snapshot.runs[run_idx];
+                run.per_database.insert(db_id.clone(), *status);
             }
         }
 

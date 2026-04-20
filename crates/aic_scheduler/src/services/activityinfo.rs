@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use openapi_activityinfo::apis::{configuration::Configuration, Api, ApiClient};
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub struct ActivityInfoService {
     api: Arc<ApiClient>,
 }

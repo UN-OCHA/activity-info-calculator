@@ -1,7 +1,8 @@
 # Cloudflare Worker: external calculations on a cron schedule.
 # Prerequisites: `rustup target add wasm32-unknown-unknown` and `cargo install worker-build --version 0.8.1 --locked`
-# Secrets: `wrangler secret put API_TOKEN` and `wrangler secret put DATABASE_IDS` (comma-separated database ids).
+# Secrets: `wrangler secret put API_TOKEN` and `wrangler secret put SCHEDULER_ADMIN_TOKEN`.
 # Optional plain var: ACTIVITYINFO_BASE_PATH (defaults to https://www.activityinfo.org/resources).
+# Required: bind KV namespace as `SCHEDULER_STATE` for scheduler config.
 
 name = "aic-cfw"
 main = "build/worker/shim.mjs"
@@ -27,3 +28,7 @@ invocation_logs = true
 enabled = false
 persist = true
 head_sampling_rate = 1
+
+[[kv_namespaces]]
+binding = "SCHEDULER_STATE"
+id = "3de01280d5764608950f9a77d5b1b8a1"

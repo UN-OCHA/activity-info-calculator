@@ -69,14 +69,9 @@ Required environment variables:
 - `API_TOKEN` — ActivityInfo API token (list accessible databases)
 - `AIC_SCHEDULER_WORKER_URL` — base URL to your deployed worker (for example `https://aic-cfw.<subdomain>.workers.dev`)
 - `CLOUDFLARE_ACCOUNT_ID` — Cloudflare account id
-- `CLOUDFLARE_API_TOKEN` — token is used for Cloudflare API calls
+- `CLOUDFLARE_API_TOKEN` — unified token used for both worker scheduler API auth (`x-admin-token`) and Cloudflare API calls
 
 - `CLOUDFLARE_WORKER_SCRIPT` — worker script name as shown in Cloudflare dashboard (for example `aic-cfw`)
-
-`AIC_SCHEDULER_ADMIN_TOKEN` is used for both:
-
-- Worker scheduler API auth (`x-admin-token` header)
-- Cloudflare API calls (schedules + Workers analytics)
 
 Worker-side secret required for scheduler API auth:
 
@@ -85,7 +80,9 @@ cd crates/aic_cfw
 wrangler secret put SCHEDULER_ADMIN_TOKEN
 ```
 
-Optional but recommended for persistence across worker restarts:
+Set `SCHEDULER_ADMIN_TOKEN` to the same value as `CLOUDFLARE_API_TOKEN`.
+
+Required for scheduler DB registration persistence and runtime DB selection:
 
 1) Create a KV namespace:
 
@@ -101,7 +98,7 @@ binding = "SCHEDULER_STATE"
 id = "<your-kv-namespace-id>"
 ```
 
-Without this KV binding, registered database IDs remain in memory and can reset on cold starts.
+`aic_cfw` now reads registered database IDs from this KV-backed scheduler config on every invocation.
 
 Run the TUI:
 

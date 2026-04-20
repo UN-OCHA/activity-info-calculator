@@ -3,7 +3,9 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
 use reqwest::RequestBuilder;
+use std::collections::{HashMap, HashSet};
 
+#[derive(Clone)]
 pub struct CloudflareService {
     client: reqwest::Client,
     base_url: String,
@@ -44,6 +46,7 @@ struct GraphQlError {
 #[derive(Debug, Clone)]
 pub struct ExecutionMarkersResult {
     pub markers: Vec<(DateTime<Utc>, RunStatus)>,
+    pub db_markers: HashMap<String, Vec<(DateTime<Utc>, RunStatus)>>,
     pub accounts_count: usize,
     pub fetched_rows: usize,
     pub script_matched_rows: usize,
@@ -96,14 +99,14 @@ impl CloudflareService {
     pub fn from_env() -> Result<Self> {
         let base_url = std::env::var("AIC_SCHEDULER_WORKER_URL")
             .context("Missing AIC_SCHEDULER_WORKER_URL env var")?;
-        let token = std::env::var("CLOUDFLARE_API_TOKEN")
+        let api_token = std::env::var("CLOUDFLARE_API_TOKEN")
             .context("Missing CLOUDFLARE_API_TOKEN env var")?;
 
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         headers.insert(
             "x-admin-token",
-            HeaderValue::from_str(token.as_str()).context("invalid CLOUDFLARE_API_TOKEN")?,
+            HeaderValue::from_str(api_token.as_str()).context("invalid CLOUDFLARE_API_TOKEN")?,
         );
 
         let client = reqwest::Client::builder()
@@ -126,14 +129,22 @@ impl CloudflareService {
 
     pub async fn fetch_snapshot(&self, limit: usize) -> Result<SchedulerSnapshot> {
         let url = format!("{}/api/scheduler/snapshot?limit={limit}", self.base_url);
-        let snapshot = self
+        let response = self
             .client
             .get(url)
             .send()
             .await
-            .context("request scheduler snapshot")?
-            .error_for_status()
-            .context("scheduler snapshot status error")?
+            .context("request scheduler snapshot")?;
+        let status = response.status();
+        let snapshot = if status.is_success() {
+            response
+        } else {
+            let body = response
+                .text()
+                .await
+                .unwrap_or_else(|_| "<unreadable body>".to_string());
+            anyhow::bail!("scheduler snapshot status error: {} body={}", status, body);
+        }
             .json::<SchedulerSnapshot>()
             .await
             .context("deserialize scheduler snapshot")?;
@@ -198,7 +209,7 @@ impl CloudflareService {
         };
         if !self.has_cloudflare_auth() {
             anyhow::bail!(
-                "Missing Cloudflare auth (set CLOUDFLARE_API_TOKEN or AIC_SCHEDULER_ADMIN_TOKEN)"
+                "Missing Cloudflare auth (set CLOUDFLARE_API_TOKEN)"
             );
         }
 
@@ -208,13 +219,24 @@ impl CloudflareService {
         );
         let payload = vec![serde_json::json!({ "cron": cadence })];
 
-        self.apply_cloudflare_auth(self.client.put(url))
+        let response = self
+            .apply_cloudflare_auth(self.client.put(url))
             .json(&payload)
             .send()
             .await
-            .context("request cloudflare schedule update")?
-            .error_for_status()
-            .context("cloudflare schedule update status error")?;
+            .context("request cloudflare schedule update")?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response
+                .text()
+                .await
+                .unwrap_or_else(|_| "<unreadable body>".to_string());
+            anyhow::bail!(
+                "cloudflare schedule update status error: {} body={}",
+                status,
+                body
+            );
+        }
         Ok(())
     }
 
@@ -226,6 +248,7 @@ impl CloudflareService {
         let Some(account_id) = self.cf_account_id.as_deref() else {
             return Ok(ExecutionMarkersResult {
                 markers: Vec::new(),
+                db_markers: HashMap::new(),
                 accounts_count: 0,
                 fetched_rows: 0,
                 script_matched_rows: 0,
@@ -238,6 +261,7 @@ impl CloudflareService {
         let Some(script_name) = self.cf_script_name.as_ref() else {
             return Ok(ExecutionMarkersResult {
                 markers: Vec::new(),
+                db_markers: HashMap::new(),
                 accounts_count: 0,
                 fetched_rows: 0,
                 script_matched_rows: 0,
@@ -250,6 +274,7 @@ impl CloudflareService {
         if !self.has_cloudflare_auth() {
             return Ok(ExecutionMarkersResult {
                 markers: Vec::new(),
+                db_markers: HashMap::new(),
                 accounts_count: 0,
                 fetched_rows: 0,
                 script_matched_rows: 0,
@@ -263,14 +288,46 @@ impl CloudflareService {
         let end = Utc::now();
         let span_minutes = (interval_minutes.max(1) * max_slots as i64).max(7 * 24 * 60);
         let start = end - Duration::minutes(span_minutes);
-        self.fetch_execution_markers_via_scheduled_graphql(account_id, script_name, start, end)
+        let mut result = self
+            .fetch_execution_markers_via_scheduled_graphql(account_id, script_name, start, end)
+            .await?;
+        if let Ok(failed_slots) = self
+            .fetch_failed_slots_via_observability(
+                account_id,
+                script_name,
+                start,
+                end,
+                interval_minutes.max(1),
+            )
             .await
+        {
+            for (ts, status) in &mut result.markers {
+                let slot_ms = Self::floor_epoch_ms_to_slot(ts.timestamp_millis(), interval_minutes.max(1));
+                if failed_slots.contains(&slot_ms) {
+                    *status = RunStatus::Failed;
+                }
+            }
+        }
+        if let Ok(db_markers) = self
+            .fetch_db_markers_via_observability(
+                account_id,
+                script_name,
+                start,
+                end,
+                interval_minutes.max(1),
+            )
+            .await
+        {
+            result.db_markers = db_markers;
+        }
+        Ok(result)
     }
 
     pub async fn fetch_execution_logs_for_slot(
         &self,
         slot_start: DateTime<Utc>,
         interval_minutes: i64,
+        selected_db_id: Option<&str>,
     ) -> Result<ExecutionLogResult> {
         let Some(account_id) = self.cf_account_id.as_deref() else {
             anyhow::bail!("Missing CLOUDFLARE_ACCOUNT_ID");
@@ -285,13 +342,260 @@ impl CloudflareService {
         let safe_interval = interval_minutes.max(1);
         let start = slot_start - Duration::minutes(1);
         let end = slot_start + Duration::minutes(safe_interval + 1);
+        let observability_result = self
+            .fetch_logs_via_observability(account_id, script_name, start, end)
+            .await;
+        if let Ok(lines) = observability_result {
+            let lines = if let Some(db_id) = selected_db_id {
+                if db_id == "__cloudflare_worker_executions__" {
+                    lines
+                } else {
+                    lines
+                        .into_iter()
+                        .filter(|line| line.contains(&format!("db_id={db_id}")))
+                        .collect::<Vec<_>>()
+                }
+            } else {
+                lines
+            };
+            return Ok(ExecutionLogResult {
+                source: "observability".to_string(),
+                lines: if lines.is_empty() {
+                    vec!["No database-specific log lines matched this slot.".to_string()]
+                } else {
+                    lines
+                },
+            });
+        }
+        let observability_err = observability_result
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "unknown observability error".to_string());
+        if selected_db_id.is_some() {
+            return Ok(ExecutionLogResult {
+                source: "observability_db_only".to_string(),
+                lines: vec![
+                    format!("Observability logs unavailable for this DB slot: {observability_err}"),
+                    "DB rows use strict DB-only semantics; no global fallback is shown.".to_string(),
+                ],
+            });
+        }
         let summary = self
             .fetch_logs_via_scheduled_graphql(account_id, script_name, start, end)
             .await?;
+        let mut lines = vec![
+            format!("Observability logs unavailable for this slot: {observability_err}"),
+            "Showing scheduled invocation summary fallback:".to_string(),
+            String::new(),
+        ];
+        lines.extend(summary);
         Ok(ExecutionLogResult {
-            source: "graphql_scheduled".to_string(),
-            lines: summary,
+            source: "graphql_scheduled_fallback".to_string(),
+            lines,
         })
+    }
+
+    async fn fetch_logs_via_observability(
+        &self,
+        account_id: &str,
+        script_name: &str,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Result<Vec<String>> {
+        let url = format!(
+            "https://api.cloudflare.com/client/v4/accounts/{}/workers/observability/telemetry/query",
+            account_id
+        );
+        let body = serde_json::json!({
+            "queryId": "workers-observability",
+            "parameters": {
+                "datasets": ["cloudflare-workers", "otel"],
+                "filters": [{
+                    "key": "$metadata.service",
+                    "type": "string",
+                    "value": script_name,
+                    "operation": "eq"
+                }, {
+                    "key": "$metadata.origin",
+                    "type": "string",
+                    "value": "cron",
+                    "operation": "eq"
+                }],
+                "filterCombination": "and"
+            },
+            "view": "events",
+            "timeframe": {
+                "from": start.timestamp_millis(),
+                "to": end.timestamp_millis()
+            },
+            "limit": 100,
+            "chart": true,
+            "offsetDirection": "next"
+        });
+        let payload = self
+            .apply_cloudflare_auth(self.client.post(url))
+            .json(&body)
+            .send()
+            .await
+            .context("request cloudflare observability logs")?;
+        let status = payload.status();
+        let payload = if status.is_success() {
+            payload
+        } else {
+            let body = payload
+                .text()
+                .await
+                .unwrap_or_else(|_| "<unreadable body>".to_string());
+            anyhow::bail!("cloudflare observability logs status error: {} body={}", status, body);
+        }
+        .json::<serde_json::Value>()
+        .await
+        .context("deserialize cloudflare observability logs response")?;
+
+        let events = payload
+            .get("result")
+            .and_then(|v| {
+                v.get("events")
+                    .and_then(|events| events.get("events"))
+                    .or_else(|| v.get("events"))
+            })
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let payload_errors = payload
+            .get("errors")
+            .and_then(|v| v.as_array())
+            .map(|errors| {
+                errors
+                    .iter()
+                    .filter_map(|e| e.get("message").and_then(|m| m.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            })
+            .unwrap_or_default();
+
+        let expected_script = script_name.to_ascii_lowercase();
+        let slot_start_ms = start.timestamp_millis();
+        let slot_end_ms = end.timestamp_millis();
+        let mut lines = Vec::<String>::new();
+        for event in events {
+            let workers = event.get("$workers");
+            let script_name_value = workers
+                .and_then(|w| w.get("scriptName"))
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if !script_name_value.is_empty()
+                && script_name_value != expected_script
+                && !script_name_value.contains(expected_script.as_str())
+                && !expected_script.contains(script_name_value.as_str())
+            {
+                continue;
+            }
+            let event_type = workers
+                .and_then(|w| w.get("eventType"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("event")
+                .to_ascii_lowercase();
+            let metadata_origin = event
+                .get("$metadata")
+                .and_then(|m| m.get("origin"))
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if event_type != "cron"
+                && event_type != "scheduled"
+                && metadata_origin != "cron"
+                && metadata_origin != "scheduled"
+            {
+                continue;
+            }
+
+            let scheduled_time_ms = workers
+                .and_then(|w| w.get("event"))
+                .and_then(|e| e.get("scheduledTime"))
+                .and_then(|v| v.as_i64());
+            if let Some(scheduled_ms) = scheduled_time_ms {
+                if scheduled_ms < slot_start_ms || scheduled_ms >= slot_end_ms {
+                    continue;
+                }
+            } else {
+                let event_ts_ms = event.get("timestamp").and_then(|v| v.as_i64()).unwrap_or(0);
+                if event_ts_ms < slot_start_ms || event_ts_ms >= slot_end_ms {
+                    continue;
+                }
+            }
+
+            let ts = event
+                .get("timestamp")
+                .and_then(|v| v.as_i64())
+                .and_then(DateTime::<Utc>::from_timestamp_millis)
+                .map(|d| d.to_rfc3339())
+                .unwrap_or_else(|| "-".to_string());
+            let outcome = workers
+                .and_then(|w| w.get("outcome"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
+            let metadata_level = event
+                .get("$metadata")
+                .and_then(|m| m.get("level"))
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let message = event
+                .get("message")
+                .and_then(|v| v.as_str())
+                .or_else(|| {
+                    event
+                        .get("$metadata")
+                        .and_then(|m| m.get("error"))
+                        .and_then(|v| v.as_str())
+                })
+                .or_else(|| {
+                    event
+                        .get("$metadata")
+                        .and_then(|m| m.get("message"))
+                        .and_then(|v| v.as_str())
+                })
+                .or_else(|| {
+                    event
+                        .get("logs")
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| arr.first())
+                        .and_then(|first| first.get("message"))
+                        .and_then(|v| v.as_str())
+                })
+                .unwrap_or("");
+            let effective_outcome = if metadata_level == "error"
+                || message.to_ascii_lowercase().contains("failed")
+                || message.to_ascii_lowercase().contains("error")
+            {
+                "failed"
+            } else {
+                outcome
+            };
+            if message.is_empty() {
+                lines.push(format!(
+                    "{ts} [{event_type}] outcome={effective_outcome} (raw={outcome})"
+                ));
+            } else {
+                lines.push(format!(
+                    "{ts} [{event_type}] outcome={effective_outcome} (raw={outcome}) - {message}"
+                ));
+            }
+        }
+        lines.sort();
+        if lines.is_empty() {
+            if payload_errors.is_empty() {
+                anyhow::bail!("no observability events for selected slot");
+            } else {
+                anyhow::bail!(
+                    "no observability events for selected slot (errors: {})",
+                    payload_errors
+                );
+            }
+        }
+        Ok(lines)
     }
 
     async fn fetch_execution_markers_via_scheduled_graphql(
@@ -431,6 +735,7 @@ query getScheduleHistoryQuery($accountTag: string, $filter: ZoneWorkersRequestsF
 
         Ok(ExecutionMarkersResult {
             markers,
+            db_markers: HashMap::new(),
             accounts_count,
             fetched_rows: invocations.len(),
             script_matched_rows,
@@ -439,6 +744,128 @@ query getScheduleHistoryQuery($accountTag: string, $filter: ZoneWorkersRequestsF
             graphql_errors,
             source: "graphql_scheduled".to_string(),
         })
+    }
+
+    async fn fetch_db_markers_via_observability(
+        &self,
+        account_id: &str,
+        script_name: &str,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+        interval_minutes: i64,
+    ) -> Result<HashMap<String, Vec<(DateTime<Utc>, RunStatus)>>> {
+        let url = format!(
+            "https://api.cloudflare.com/client/v4/accounts/{}/workers/observability/telemetry/query",
+            account_id
+        );
+        let body = serde_json::json!({
+            "queryId": "workers-observability",
+            "parameters": {
+                "datasets": ["cloudflare-workers", "otel"],
+                "filters": [{
+                    "key": "$metadata.service",
+                    "type": "string",
+                    "value": script_name,
+                    "operation": "eq"
+                }, {
+                    "key": "$metadata.origin",
+                    "type": "string",
+                    "value": "cron",
+                    "operation": "eq"
+                }],
+                "filterCombination": "and"
+            },
+            "view": "events",
+            "timeframe": {
+                "from": start.timestamp_millis(),
+                "to": end.timestamp_millis()
+            },
+            "limit": 500,
+            "chart": false,
+            "offsetDirection": "next"
+        });
+        let payload = self
+            .apply_cloudflare_auth(self.client.post(url))
+            .json(&body)
+            .send()
+            .await
+            .context("request cloudflare observability db markers")?;
+        let status = payload.status();
+        let payload = if status.is_success() {
+            payload
+        } else {
+            let body = payload
+                .text()
+                .await
+                .unwrap_or_else(|_| "<unreadable body>".to_string());
+            anyhow::bail!(
+                "cloudflare observability db markers status error: {} body={}",
+                status,
+                body
+            );
+        }
+        .json::<serde_json::Value>()
+        .await
+        .context("deserialize cloudflare observability db markers response")?;
+        let events = payload
+            .get("result")
+            .and_then(|v| {
+                v.get("events")
+                    .and_then(|events| events.get("events"))
+                    .or_else(|| v.get("events"))
+            })
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut out = HashMap::<String, Vec<(DateTime<Utc>, RunStatus)>>::new();
+        for event in events {
+            let message = event
+                .get("message")
+                .and_then(|v| v.as_str())
+                .or_else(|| event.get("$metadata").and_then(|m| m.get("message")).and_then(|v| v.as_str()))
+                .unwrap_or("");
+            let Some(db_id) = Self::extract_db_run_field(message, "db_id") else {
+                continue;
+            };
+            let status_raw = Self::extract_db_run_field(message, "status").unwrap_or_else(|| "unknown".to_string());
+            let run_status = if status_raw.eq_ignore_ascii_case("failed") {
+                RunStatus::Failed
+            } else if status_raw.eq_ignore_ascii_case("success") {
+                RunStatus::Success
+            } else {
+                RunStatus::Unknown
+            };
+            let slot_epoch_ms = event
+                .get("$workers")
+                .and_then(|w| w.get("event"))
+                .and_then(|e| e.get("scheduledTime"))
+                .and_then(|v| v.as_i64())
+                .or_else(|| Self::extract_db_run_field(message, "slot_epoch_ms").and_then(|v| v.parse::<i64>().ok()))
+                .or_else(|| event.get("timestamp").and_then(|v| v.as_i64()))
+                .map(|ts| Self::floor_epoch_ms_to_slot(ts, interval_minutes));
+            let Some(slot_epoch_ms) = slot_epoch_ms else {
+                continue;
+            };
+            let Some(slot_ts) = DateTime::<Utc>::from_timestamp_millis(slot_epoch_ms) else {
+                continue;
+            };
+            out.entry(db_id).or_default().push((slot_ts, run_status));
+        }
+        for entries in out.values_mut() {
+            entries.sort_by_key(|(ts, _)| *ts);
+        }
+        Ok(out)
+    }
+
+    fn extract_db_run_field(message: &str, field: &str) -> Option<String> {
+        if !message.starts_with("AIC_DB_RUN ") {
+            return None;
+        }
+        let needle = format!("{field}=");
+        let token = message
+            .split_whitespace()
+            .find(|part| part.starts_with(needle.as_str()))?;
+        Some(token.trim_start_matches(needle.as_str()).to_string())
     }
 
     async fn fetch_logs_via_scheduled_graphql(
@@ -549,6 +976,103 @@ query getScheduleHistoryQuery($accountTag: string, $filter: ZoneWorkersRequestsF
             lines.push("No scheduled invocation entries matched this slot.".to_string());
         }
         Ok(lines)
+    }
+
+    async fn fetch_failed_slots_via_observability(
+        &self,
+        account_id: &str,
+        script_name: &str,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+        interval_minutes: i64,
+    ) -> Result<HashSet<i64>> {
+        let url = format!(
+            "https://api.cloudflare.com/client/v4/accounts/{}/workers/observability/telemetry/query",
+            account_id
+        );
+        let body = serde_json::json!({
+            "queryId": "workers-observability",
+            "parameters": {
+                "datasets": ["cloudflare-workers", "otel"],
+                "filters": [{
+                    "key": "$metadata.service",
+                    "type": "string",
+                    "value": script_name,
+                    "operation": "eq"
+                }, {
+                    "key": "$metadata.origin",
+                    "type": "string",
+                    "value": "cron",
+                    "operation": "eq"
+                }, {
+                    "key": "$metadata.level",
+                    "type": "string",
+                    "value": "error",
+                    "operation": "eq"
+                }],
+                "filterCombination": "and"
+            },
+            "view": "events",
+            "timeframe": {
+                "from": start.timestamp_millis(),
+                "to": end.timestamp_millis()
+            },
+            "limit": 200,
+            "chart": false,
+            "offsetDirection": "next"
+        });
+        let payload = self
+            .apply_cloudflare_auth(self.client.post(url))
+            .json(&body)
+            .send()
+            .await
+            .context("request cloudflare observability failed slots")?;
+        let status = payload.status();
+        let payload = if status.is_success() {
+            payload
+        } else {
+            let body = payload
+                .text()
+                .await
+                .unwrap_or_else(|_| "<unreadable body>".to_string());
+            anyhow::bail!(
+                "cloudflare observability failed slots status error: {} body={}",
+                status,
+                body
+            );
+        }
+        .json::<serde_json::Value>()
+        .await
+        .context("deserialize cloudflare observability failed slots response")?;
+        let events = payload
+            .get("result")
+            .and_then(|v| {
+                v.get("events")
+                    .and_then(|events| events.get("events"))
+                    .or_else(|| v.get("events"))
+            })
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut failed_slots = HashSet::<i64>::new();
+        for event in events {
+            let scheduled_ms = event
+                .get("$workers")
+                .and_then(|w| w.get("event"))
+                .and_then(|e| e.get("scheduledTime"))
+                .and_then(|v| v.as_i64())
+                .or_else(|| event.get("timestamp").and_then(|v| v.as_i64()));
+            let Some(ts_ms) = scheduled_ms else {
+                continue;
+            };
+            failed_slots.insert(Self::floor_epoch_ms_to_slot(ts_ms, interval_minutes));
+        }
+        Ok(failed_slots)
+    }
+
+    fn floor_epoch_ms_to_slot(ts_ms: i64, interval_minutes: i64) -> i64 {
+        let interval_ms = interval_minutes.max(1) * 60 * 1000;
+        ts_ms - ts_ms.rem_euclid(interval_ms)
     }
 
     fn apply_cloudflare_auth(&self, req: RequestBuilder) -> RequestBuilder {
