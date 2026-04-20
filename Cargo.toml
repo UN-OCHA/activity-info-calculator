@@ -1,24 +1,4 @@
-[package]
-name = "aic"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-activity-info-sdk = { path = "activity-info" }
-anyhow = "1.0.102"
-tokio = { version = "1.52.0", features = ["full"] }
-dotenvy = "0.15.7"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.149"
-tracing = "0.1.44"
-itertools = "0.14.0"
-pest = "2.8.6"
-pest_derive = "2.8.6"
-
-[dev-dependencies]
-criterion = "0.8.2"
-
-[[bench]]
-name = "formulas_bench"
-harness = false
+[workspace]
+resolver = "2"
+members = ["crates/aic", "crates/aic_core", "crates/aic_cfw"]
+default-members = ["crates/aic"]

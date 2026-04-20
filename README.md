@@ -1,25 +1,28 @@
 # Activity Info Calculator (AIC)
 
-A high-performance Rust application that runs ActivityInfo external calculation formulas against form records.
+A Rust workspace that runs ActivityInfo external calculation formulas against form records.
 
-## What It Does
+## Workspace crates
+
+| Crate | Role |
+|-------|------|
+| `crates/aic` | CLI binary (`main.rs`): env, tracing, `ReqwestTransport`, runs the pipeline |
+| `crates/aic_core` | Library: external calculation runner, formula engine, shared utilities |
+| `crates/aic_cfw` | Cloudflare Worker (cron + `fetch` ActivityInfo transport) |
+| `openapi-activityinfo` | Generated OpenAPI client + models (`openapi-activityinfo` crate; `reqwest` optional for WASM) |
+
+The repository root is a virtual workspace (`Cargo.toml` with `[workspace]` only).
+
+## What it does
 
 - Loads calculation config rows from ActivityInfo form `0.3.4`
 - Filters to external formulas (`APPLY = External`)
 - Orders execution by `EXTCALCORDER`
 - Repeats each formula row `EXTREPEAT` times (blank defaults to `1`)
 - For each repeat:
-    - re-fetches target form records
-    - evaluates filter + formula expressions
-    - updates only changed `*_ECALC` fields
-
-## Project Layout
-
-- `src/main.rs` - application entrypoint and runtime setup
-- `src/external_calculations.rs` - external calculation pipeline
-- `src/formulas/` - parser/compiler/evaluator/resolver for formula expressions
-- `src/formulas/README.md` - full formula language reference
-- `activity-info/` - generated Rust API client from OpenAPI
+  - re-fetches target form records
+  - evaluates filter + formula expressions
+  - updates only changed `*_ECALC` fields
 
 ## Requirements
 
@@ -28,46 +31,61 @@ A high-performance Rust application that runs ActivityInfo external calculation 
 
 ## Configuration
 
-Set environment variable:
-
-- `API_TOKEN` - bearer token used by the generated ActivityInfo client
+- `API_TOKEN` — bearer token for the ActivityInfo client
 
 Optional:
 
-- `RUST_LOG` - log filter (defaults to `info`)
+- `RUST_LOG` — tracing filter (defaults to `info` in the CLI)
 
-## Run
+## Run (CLI)
 
-```bash
-cargo run
-```
-
-The current database id is configured in `src/main.rs` when constructing
-`ExternalCalculationRunner`.
-
-## Test and Check
+From the repo root (default workspace member is the CLI):
 
 ```bash
-cargo check
-cargo test
+cargo run -- <database_id> [database_id ...]
 ```
 
-Run only formula tests:
+Example:
 
 ```bash
-cargo test formulas::tests
+cargo run -- cfvz98mmnwznfw813ze otherdbid
 ```
 
-## Formula Engine Notes
+Or explicitly:
 
-- Field references use flattened dotted identifiers (for example `IND.MM.REFCODE`)
-- Nested JSON traversal is intentionally not supported
-- Functions and operators are documented in `src/formulas/README.md`
+```bash
+cargo run -p aic -- <database_id> [database_id ...]
+```
 
-## Regenerating the ActivityInfo Client
+Each database is processed in order; a shared ActivityInfo client is reused.
 
-The local client is generated with:
+## Test and check
+
+```bash
+cargo check --workspace
+cargo test --workspace
+```
+
+Formula engine tests only:
+
+```bash
+cargo test -p aic_core formulas::tests
+```
+
+Benchmarks (in `aic_core`):
+
+```bash
+cargo bench -p aic_core
+```
+
+## Documentation
+
+- Formula language: `crates/aic_core/src/formulas/README.md`
+
+## Regenerating the OpenAPI crate
 
 ```bash
 sh ./generate.sh
 ```
+
+OpenAPI input path is configured inside `generate.sh`. Output is `./openapi-activityinfo/` (Rust package `openapi-activityinfo`).

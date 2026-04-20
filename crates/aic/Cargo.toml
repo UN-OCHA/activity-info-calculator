@@ -1,0 +1,17 @@
+[package]
+name = "aic"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "aic"
+path = "src/main.rs"
+
+[dependencies]
+openapi-activityinfo = { path = "../../openapi-activityinfo" }
+aic_core = { path = "../aic_core" }
+anyhow = "1.0.102"
+dotenvy = "0.15.7"
+tokio = { version = "1.52.0", features = ["full"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

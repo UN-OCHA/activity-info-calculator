@@ -1,0 +1,14 @@
+# Cloudflare Worker: external calculations on a cron schedule.
+# Prerequisites: `rustup target add wasm32-unknown-unknown` and `cargo install worker-build --version 0.8.1 --locked`
+# Secrets: `wrangler secret put API_TOKEN` and `wrangler secret put DATABASE_IDS` (comma-separated database ids).
+# Optional plain var: ACTIVITYINFO_BASE_PATH (defaults to https://www.activityinfo.org/resources).
+
+name = "aic-cfw"
+main = "build/worker/shim.mjs"
+compatibility_date = "2025-04-01"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[build]
+command = "worker-build --release"
