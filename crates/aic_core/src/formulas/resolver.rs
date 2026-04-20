@@ -180,7 +180,8 @@ impl FormulaResolver for JsonResolver<'_> {
             }
             let expression_value = evaluate_node(expression, &scoped)?;
             if let (Some(key), Some(memo)) = (&memo_key, self.lookup_memo) {
-                memo.borrow_mut().insert(key.clone(), expression_value.clone());
+                memo.borrow_mut()
+                    .insert(key.clone(), expression_value.clone());
             }
             return Ok(expression_value);
         }
@@ -299,7 +300,7 @@ fn is_blank_criteria_expr(criteria: &CompiledExpr) -> bool {
 }
 
 /// Numeric coercion for aggregate helpers (same rules as the evaluator’s number coercion).
-fn number(value: &Value) -> f64 {
+pub fn number(value: &Value) -> f64 {
     match value {
         Value::Number(v) => *v,
         Value::Bool(v) => {

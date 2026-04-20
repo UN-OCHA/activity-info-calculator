@@ -1,4 +1,4 @@
-//! Evaluate [`CompiledExpression`](crate::formulas::CompiledExpression) trees against a [`FormulaResolver`].
+//! Evaluate [`CompiledExpression`](CompiledExpression) trees against a [`FormulaResolver`].
 //!
 //! Implements built-ins (`IF`, `COALESCE`, `LOOKUP`, `AGGREGATE`, …), short-circuit `&&`/`||`, and
 //! dispatches aggregate/lookup details to the resolver.
@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use crate::formulas::compiled::{CompiledExpr, CompiledExpression};
 use crate::formulas::error::FormulaError;
 use crate::formulas::parser::{BinaryOp, UnaryOp, Value};
-use crate::formulas::resolver::FormulaResolver;
+use crate::formulas::resolver::{number, FormulaResolver};
 
 /// Min/max inclusive argument count for a built-in function name (uppercase key in the map).
 #[derive(Debug, Clone, Copy)]
@@ -281,22 +281,6 @@ fn expected_arity(spec: &FunctionSpec) -> &'static str {
         "range"
     }
 }
-
-fn number(value: &Value) -> f64 {
-    match value {
-        Value::Number(v) => *v,
-        Value::Bool(v) => {
-            if *v {
-                1.0
-            } else {
-                0.0
-            }
-        }
-        Value::String(v) => v.parse::<f64>().unwrap_or(0.0),
-        Value::Null => 0.0,
-    }
-}
-
 fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,

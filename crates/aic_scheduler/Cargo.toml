@@ -12,12 +12,10 @@ anyhow = "1.0.102"
 chrono = { version = "0.4.44", features = ["serde"] }
 crossterm = "0.29.0"
 openapi-activityinfo = { path = "../../openapi-activityinfo" }
-ratatui = "0.29.0"
+ratatui = "0.30.0"
 reqwest = { version = "0.13.2", default-features = false, features = ["json", "native-tls"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
 tokio = { version = "1.52.0", features = ["full"] }
-tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-url = "2.5.4"
 dotenv = "0.15.0"

@@ -3,3 +3,4 @@
 .cargo-home/
 .cargo-tools/
 .idea/
+.wrangler/

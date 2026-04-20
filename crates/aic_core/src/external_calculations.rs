@@ -5,22 +5,22 @@
 //! (`reqwest`) and on Cloudflare Workers (`fetch`).
 
 use crate::activityinfo::ActivityInfoTransport;
-use crate::utils;
-use openapi_activityinfo::models::{
-    DatabaseTree, QueryRowsColumn, QueryRowsFilterSet, QueryRowsRequest, QueryRowsRowSource,
-    RecordUpdateDto, UpdateFormRecordsDto,
-};
 use crate::formulas::{
     evaluate_compiled, value_to_json, CompiledExpr, CompiledExpression, FormulaCache, JsonResolver,
     Value,
 };
+use crate::utils;
 use anyhow::{Context, Result};
+use futures::future::try_join_all;
 use itertools::Itertools;
+use openapi_activityinfo::models::{
+    DatabaseTree, QueryRowsColumn, QueryRowsFilterSet, QueryRowsRequest, QueryRowsRowSource,
+    RecordUpdateDto, UpdateFormRecordsDto,
+};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::cmp::PartialEq;
 use std::collections::{HashMap, HashSet};
-use futures::future::try_join_all;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -71,6 +71,7 @@ struct FormulaExecutionPlan<'a> {
     filter: Arc<CompiledExpression>,
     formula: Arc<CompiledExpression>,
     form_ref_to_id: HashMap<String, String>,
+    foreign_forms_requiring_rows: HashSet<String>,
     target_required_columns: HashSet<String>,
     foreign_required_columns: HashMap<String, HashSet<String>>,
     foreign_filter_sets: HashMap<String, Vec<QueryRowsFilterSet>>,
@@ -143,7 +144,7 @@ impl ExternalCalculationRunner {
         records
             .iter()
             .filter(|r| r.kind == CalculationFormulaKind::External)
-            .sorted_by(|a, b| a.order.cmp(&b.order))
+            .sorted_by_key(|r| r.order)
             .collect()
     }
 
@@ -152,25 +153,20 @@ impl ExternalCalculationRunner {
         &self,
         records: Vec<&'a CalculationFormulaRecord>,
     ) -> Vec<(String, Vec<&'a CalculationFormulaRecord>)> {
-        let mut records_by_form: HashMap<String, Vec<&CalculationFormulaRecord>> = HashMap::new();
-        let mut form_order = Vec::new();
-
+        let mut seen_order: Vec<String> = Vec::new();
+        let mut by_form: HashMap<String, Vec<&'a CalculationFormulaRecord>> = HashMap::new();
         for record in records {
-            if !records_by_form.contains_key(record.form_label.as_str()) {
-                form_order.push(record.form_label.clone());
+            let label = record.form_label.clone();
+            if !by_form.contains_key(&label) {
+                seen_order.push(label.clone());
             }
-            records_by_form
-                .entry(record.form_label.clone())
-                .or_default()
-                .push(record);
+            by_form.entry(label).or_default().push(record);
         }
-
-        form_order
+        seen_order
             .into_iter()
-            .filter_map(|form_label| {
-                records_by_form
-                    .remove(form_label.as_str())
-                    .map(|form_records| (form_label, form_records))
+            .map(|label| {
+                let group = by_form.remove(&label).unwrap();
+                (label, group)
             })
             .collect()
     }
@@ -182,7 +178,12 @@ impl ExternalCalculationRunner {
             .resources
             .iter()
             .find(|&res| res.label.starts_with(CALCULATION_FORMULAS_FORM_PREFIX))
-            .expect("could not find form 0.3.4 in the database tree");
+            .with_context(|| {
+                format!(
+                    "could not find form with prefix '{}' in the database tree",
+                    CALCULATION_FORMULAS_FORM_PREFIX
+                )
+            })?;
         let records_raw = self
             .transport
             .get_form_records(calculation_formulas_form.id.as_str())
@@ -190,7 +191,7 @@ impl ExternalCalculationRunner {
             .context("could not retrieve calculation formula records")?;
         let records: Vec<CalculationFormulaRecord> = records_raw
             .into_iter()
-            .map(|record| serde_json::from_value(record))
+            .map(serde_json::from_value)
             .collect::<Result<Vec<_>, _>>()
             .context("failed to deserialize calculation formula records")?;
         Ok(records)
@@ -220,12 +221,16 @@ impl ExternalCalculationRunner {
             .unwrap_or(0);
         let all_foreign_form_ids = plans
             .iter()
-            .flat_map(|plan| plan.foreign_required_columns.keys().cloned())
+            .flat_map(|plan| {
+                plan.foreign_required_columns
+                    .keys()
+                    .cloned()
+                    .chain(plan.foreign_forms_requiring_rows.iter().cloned())
+            })
             .filter(|form_id| form_id.as_str() != form.id.as_str())
             .collect::<HashSet<_>>();
         let foreign_filter_sets = self.merge_safe_foreign_filter_sets(&plans);
         let mut fetch_counters = FetchCounters::default();
-        let preload_start = Instant::now();
         let foreign_cache = self
             .fetch_foreign_records(
                 &all_foreign_form_ids,
@@ -235,21 +240,13 @@ impl ExternalCalculationRunner {
             )
             .await
             .context("failed to preload foreign form records for formula evaluation")?;
-        tracing::debug!(
-            "preloaded {} foreign forms for {} in {} us",
-            foreign_cache.len(),
-            form_label,
-            preload_start.elapsed().as_micros()
-        );
-
+        let target_required_columns = plans
+            .iter()
+            .flat_map(|plan| plan.target_required_columns.iter().cloned())
+            .collect::<HashSet<_>>();
         for repeat_idx in 0..max_repeat {
             let repeat_start = Instant::now();
             let fetch_start = Instant::now();
-            let target_required_columns = plans
-                .iter()
-                .filter(|plan| repeat_idx < plan.formula_record.repeat)
-                .flat_map(|plan| plan.target_required_columns.iter().cloned())
-                .collect::<HashSet<_>>();
             let records = self
                 .fetch_form_records(
                     form.id.as_str(),
@@ -276,20 +273,19 @@ impl ExternalCalculationRunner {
                     formula_record: plan.formula_record,
                     repeat_idx,
                 };
-                let required_foreign_ids = plan
-                    .form_ref_to_id
-                    .values()
-                    .cloned()
-                    .collect::<HashSet<_>>();
-
-                let mut foreign_records = HashMap::new();
-                for foreign_form_id in &required_foreign_ids {
-                    if foreign_form_id == form.id.as_str() {
-                        foreign_records.insert(foreign_form_id.clone(), records.clone());
-                    } else if let Some(cached) = foreign_cache.get(foreign_form_id) {
-                        foreign_records.insert(foreign_form_id.clone(), cached.clone());
-                    }
-                }
+                let self_arc = records.clone();
+                let foreign_records = plan
+                    .foreign_required_columns
+                    .keys()
+                    .chain(plan.foreign_forms_requiring_rows.iter())
+                    .filter_map(|id| {
+                        if *id == form.id {
+                            Some((id.clone(), self_arc.clone()))
+                        } else {
+                            foreign_cache.get(id).map(|v| (id.clone(), v.clone()))
+                        }
+                    })
+                    .collect::<HashMap<_, _>>();
                 let eval_start = Instant::now();
                 let updates = self.build_updates(
                     &exec_ctx,
@@ -352,9 +348,10 @@ impl ExternalCalculationRunner {
         lookup_memo: &RefCell<HashMap<String, Value>>,
         aggregate_memo: &RefCell<HashMap<String, Value>>,
     ) -> Result<Vec<RecordUpdateDto>> {
+        let mut updates: Vec<RecordUpdateDto> = Vec::new();
+
         let target = format!("{}_ECALC", exec_ctx.formula_record.field_code);
-        let mut updates_by_record: HashMap<String, HashMap<String, serde_json::Value>> =
-            HashMap::new();
+        let form_id = exec_ctx.form_id.to_string();
 
         for record_json in records.iter() {
             let resolver = JsonResolver::new_with_context_and_memo(
@@ -365,39 +362,28 @@ impl ExternalCalculationRunner {
                 Some(lookup_memo),
                 Some(aggregate_memo),
             );
-            let should_apply =
-                evaluate_compiled(filter, &resolver).context("failed to evaluate filter")?;
 
-            if !should_apply.is_truthy() {
+            if !evaluate_compiled(filter, &resolver)?.is_truthy() {
                 continue;
             }
 
-            let result =
-                evaluate_compiled(formula, &resolver).context("failed to evaluate formula")?;
-            let result_json = value_to_json(&result);
-            let current_value = record_json.get(&target).unwrap_or(&serde_json::Value::Null);
-            if *current_value == result_json {
+            let result_json = value_to_json(&evaluate_compiled(formula, &resolver)?);
+
+            if record_json.get(&target) == Some(&result_json) {
                 continue;
             }
 
-            let record_id = record_json
-                .get("@id")
-                .and_then(|v| v.as_str())
-                .context("record missing @id")?
-                .to_string();
-
-            updates_by_record
-                .entry(record_id)
-                .or_default()
-                .insert(target.clone(), result_json);
+            debug_assert!(record_json.get("@id").is_some());
+            let record_id = record_json["@id"].as_str().context("record missing @id")?;
+            let fields = HashMap::from([(target.clone(), result_json)]);
+            updates.push(RecordUpdateDto::new(
+                form_id.clone(),
+                record_id.to_string(),
+                fields,
+            ));
         }
 
-        Ok(updates_by_record
-            .into_iter()
-            .map(|(record_id, fields)| {
-                RecordUpdateDto::new(exec_ctx.form_id.to_string(), record_id, fields)
-            })
-            .collect())
+        Ok(updates)
     }
 
     /// Compiles filter and formula strings and derives column / foreign-form requirements per row.
@@ -425,6 +411,8 @@ impl ExternalCalculationRunner {
                 let form_ref_to_id = self
                     .collect_referenced_form_ids(filter.as_ref(), formula.as_ref())
                     .context("failed to resolve lookup/aggregate form references")?;
+                let foreign_forms_requiring_rows =
+                    form_ref_to_id.values().cloned().collect::<HashSet<_>>();
                 let mut target_required_columns = HashSet::new();
                 let mut foreign_required_columns = HashMap::new();
                 self.collect_required_columns_from_expr(
@@ -458,6 +446,7 @@ impl ExternalCalculationRunner {
                     filter,
                     formula,
                     form_ref_to_id,
+                    foreign_forms_requiring_rows,
                     target_required_columns,
                     foreign_required_columns,
                     foreign_filter_sets,
@@ -515,7 +504,7 @@ impl ExternalCalculationRunner {
         Ok(())
     }
 
-    /// Returns the string literal at `args[idx]` when it is a string [`Value`](crate::formulas::Value).
+    /// Returns the string literal at `args[idx]` when it is a string [`Value`](Value).
     fn string_literal_arg(args: &[CompiledExpr], idx: usize) -> Option<&str> {
         let arg = args.get(idx)?;
         if let CompiledExpr::Literal(Value::String(value)) = arg {
@@ -551,32 +540,32 @@ impl ExternalCalculationRunner {
         let fetch_futures = form_ids.iter().map(|form_id| {
             let transport = self.transport.clone();
             let form_id = form_id.clone();
-            let required_columns = required_by_form
-                .get(&form_id)
-                .cloned()
-                .unwrap_or_default();
+            let required_columns = required_by_form.get(&form_id).cloned().unwrap_or_default();
             let filter_sets = foreign_filter_sets.get(&form_id).cloned();
             async move {
                 if use_query_rows {
                     let request =
                         build_query_rows_request(form_id.as_str(), &required_columns, filter_sets);
-                    let queried = transport.query_rows(request).await;
-                    match queried {
-                        Ok(rows) => {
-                            let converted = convert_query_rows(rows, &required_columns);
-                            match converted {
-                                Ok(values) => Ok((form_id, Arc::new(values), true, false)),
-                                Err(_) => {
-                                    let full = transport.get_form_records(form_id.as_str()).await;
-                                    full.map(|records| (form_id, Arc::new(records), false, true))
-                                }
-                            }
+                    let try_query = async {
+                        let rows = transport.query_rows(request).await?;
+                        convert_query_rows(rows, &required_columns)
+                    };
+                    let (data, used_qr, fallback) = match try_query.await {
+                        Ok(v) => (v, true, false),
+                        Err(err) => {
+                            tracing::warn!(
+                                "query_rows failed for {} ({:?}), falling back to get_form_records",
+                                form_id,
+                                err
+                            );
+                            (
+                                transport.get_form_records(form_id.as_str()).await?,
+                                false,
+                                true,
+                            )
                         }
-                        Err(_) => {
-                            let full = transport.get_form_records(form_id.as_str()).await;
-                            full.map(|records| (form_id, Arc::new(records), false, true))
-                        }
-                    }
+                    };
+                    Ok((form_id, Arc::new(data), used_qr, fallback))
                 } else {
                     let full = transport.get_form_records(form_id.as_str()).await;
                     full.map(|records| (form_id, Arc::new(records), false, false))
@@ -656,12 +645,12 @@ impl ExternalCalculationRunner {
             return Ok(form_ref.to_string());
         }
 
-        let matches = self
+        let matches: Vec<_> = self
             .db_tree
             .resources
             .iter()
-            .filter(|resource| resource.label.starts_with(form_ref))
-            .collect::<Vec<_>>();
+            .filter(|r| r.label.starts_with(form_ref))
+            .collect();
 
         match matches.as_slice() {
             [single] => Ok(single.id.clone()),
@@ -672,7 +661,7 @@ impl ExternalCalculationRunner {
             _ => {
                 let candidates = matches
                     .iter()
-                    .map(|resource| format!("{} ({})", resource.label, resource.id))
+                    .map(|r| format!("{} ({})", r.label, r.id))
                     .join(", ");
                 Err(anyhow::anyhow!(
                     "form reference '{}' is ambiguous; matches: {}",
@@ -881,16 +870,12 @@ impl ExternalCalculationRunner {
                     .push(sets.clone());
             }
         }
-
-        let mut merged = HashMap::new();
-        for (form_id, set_groups) in by_form {
-            // Conservative guardrail: only apply when exactly one plan contributes sets
-            // for this foreign form, avoiding accidental over-restriction across formulas.
-            if set_groups.len() == 1 {
-                merged.insert(form_id, set_groups.into_iter().next().unwrap_or_default());
-            }
-        }
-        merged
+        by_form
+            .into_iter()
+            .filter_map(|(form_id, groups)| {
+                (groups.len() == 1).then(|| (form_id, groups.into_iter().next().unwrap()))
+            })
+            .collect()
     }
 
     /// Turns a criteria expression into `QueryRowsFilterSet` entries when it is a conjunction of simple equalities.
@@ -988,15 +973,17 @@ fn build_query_rows_request(
     required_columns: &HashSet<String>,
     filter_sets: Option<Vec<QueryRowsFilterSet>>,
 ) -> QueryRowsRequest {
-    let mut columns = Vec::with_capacity(required_columns.len() + 1);
-    let mut id_column = QueryRowsColumn::new("@id".to_string());
-    id_column.expression = Some("_id".to_string());
-    columns.push(id_column);
-    for column_name in required_columns.iter().sorted() {
-        let mut column = QueryRowsColumn::new(column_name.clone());
-        column.expression = Some(column_name.clone());
-        columns.push(column);
-    }
+    let columns = std::iter::once({
+        let mut c = QueryRowsColumn::new("@id".into());
+        c.expression = Some("_id".into());
+        c
+    })
+    .chain(required_columns.iter().sorted().map(|name| {
+        let mut c = QueryRowsColumn::new(name.clone());
+        c.expression = Some(name.clone());
+        c
+    }))
+    .collect();
 
     let mut request = QueryRowsRequest::new(columns);
     request.row_sources = Some(vec![QueryRowsRowSource::new(form_id.to_string())]);
@@ -1028,12 +1015,12 @@ fn convert_query_rows(
     Ok(converted)
 }
 
-/// Maps a formula [`Value`](crate::formulas::Value) to a string suitable for a query-rows filter.
+/// Maps a formula [`Value`](Value) to a string suitable for a query-rows filter.
 fn literal_to_filter_value(value: &Value) -> Option<String> {
-    match value {
-        Value::Null => None,
-        Value::String(v) => Some(v.clone()),
-        Value::Number(v) => Some(v.to_string()),
-        Value::Bool(v) => Some(v.to_string()),
-    }
+    Some(match value {
+        Value::Null => return None,
+        Value::String(v) => v.clone(),
+        Value::Number(v) => v.to_string(),
+        Value::Bool(v) => v.to_string(),
+    })
 }

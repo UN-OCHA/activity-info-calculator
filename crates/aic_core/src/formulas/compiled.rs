@@ -12,7 +12,7 @@ pub struct CompiledPath {
     pub originating: bool,
 }
 
-/// Compiled node: mirrors [`Expr`](crate::formulas::Expr) but with compact paths and shared function metadata.
+/// Compiled node: mirrors [`Expr`](Expr) but with compact paths and shared function metadata.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CompiledExpr {
     Literal(Value),

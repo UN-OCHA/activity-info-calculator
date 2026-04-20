@@ -188,10 +188,7 @@ fn json_resolver_lookup_allows_blank_criteria() {
     let mut foreign = HashMap::new();
     foreign.insert(
         "FORM1".to_string(),
-        Arc::new(vec![
-            json!({"AMOUNT_TGI": 10}),
-            json!({"AMOUNT_TGI": 42}),
-        ]),
+        Arc::new(vec![json!({"AMOUNT_TGI": 10}), json!({"AMOUNT_TGI": 42})]),
     );
     let result = eval_with_foreign_data(
         "LOOKUP(\"FORM1\", \"\", AMOUNT_TGI * 2)",
@@ -227,5 +224,5 @@ fn formula_cache_reuses_compiled_instances() {
     let cache = FormulaCache::default();
     let first = cache.get_or_compile("1+1").expect("first compile");
     let second = cache.get_or_compile("1+1").expect("cached compile");
-    assert!(std::sync::Arc::ptr_eq(&first, &second));
+    assert!(Arc::ptr_eq(&first, &second));
 }
