@@ -120,6 +120,7 @@ impl ExternalCalculationRunner {
     pub async fn run(&mut self) -> Result<()> {
         let records = self.get_calculation_formula_records().await?;
         tracing::info!("retrieved {} calculation formula records", records.len());
+        self.validate_formula_syntax(records.as_slice())?;
 
         let external_records = self.get_sorted_external_records(&records);
 
@@ -132,6 +133,63 @@ impl ExternalCalculationRunner {
             self.process_form_records(form_label.as_str(), form_records.as_slice())
                 .await?;
         }
+
+        Ok(())
+    }
+
+    /// Preflight-compiles filter/formula text for every calculation record and surfaces rich errors.
+    fn validate_formula_syntax(&self, records: &[CalculationFormulaRecord]) -> Result<()> {
+        let mut error_count = 0usize;
+        for (_idx, record) in records.iter().enumerate() {
+            if let Err(err) = self.formula_cache.get_or_compile(record.filter.as_str()) {
+                error_count += 1;
+                tracing::error!(
+                    "invalid FILTER formula in {} [{}] (field {}, kind {:?}, order {:?}): `{}` -> {}",
+                    record.form_label,
+                    if record.filter.is_empty() {
+                        "<empty>"
+                    } else {
+                        record.filter.as_str()
+                    },
+                    record.field_code,
+                    record.kind,
+                    record.order,
+                    record.filter,
+                    err
+                );
+            }
+
+            if let Err(err) = self.formula_cache.get_or_compile(record.formula.as_str()) {
+                error_count += 1;
+                tracing::error!(
+                    "invalid FORMULA expression in {} [{}] (field {}, kind {:?}, order {:?}): `{}` -> {}",
+                    record.form_label,
+                    if record.formula.is_empty() {
+                        "<empty>"
+                    } else {
+                        record.formula.as_str()
+                    },
+                    record.field_code,
+                    record.kind,
+                    record.order,
+                    record.formula,
+                    err
+                );
+            }
+        }
+
+        if error_count > 0 {
+            return Err(anyhow::anyhow!(
+                "aborting run: found {} invalid formula expression(s); see error logs above",
+                error_count
+            ));
+        }
+
+        tracing::info!(
+            "validated {} formula/filter expression(s) across {} calculation record(s)",
+            records.len() * 2,
+            records.len()
+        );
 
         Ok(())
     }
@@ -240,10 +298,17 @@ impl ExternalCalculationRunner {
             )
             .await
             .context("failed to preload foreign form records for formula evaluation")?;
-        let target_required_columns = plans
+        let mut target_required_columns = plans
             .iter()
             .flat_map(|plan| plan.target_required_columns.iter().cloned())
             .collect::<HashSet<_>>();
+        // Self-aggregate/lookup formulas (foreign form == current target form) evaluate against the
+        // same fetched row set; ensure columns discovered as "foreign" for this form are included.
+        for plan in &plans {
+            if let Some(self_foreign_columns) = plan.foreign_required_columns.get(form.id.as_str()) {
+                target_required_columns.extend(self_foreign_columns.iter().cloned());
+            }
+        }
         for repeat_idx in 0..max_repeat {
             let repeat_start = Instant::now();
             let fetch_start = Instant::now();

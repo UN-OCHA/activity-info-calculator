@@ -4,7 +4,9 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::formulas::{compile_formula, evaluate_compiled, FormulaCache, JsonResolver, Value};
+use crate::formulas::{
+    compile_formula, evaluate_compiled, FormulaCache, FormulaError, JsonResolver, Value,
+};
 
 fn eval_with_data(formula: &str, current: serde_json::Value, origin: serde_json::Value) -> Value {
     let compiled = compile_formula(formula).expect("formula should compile");
@@ -53,6 +55,32 @@ fn unary_minus_applies_to_variables_and_parenthesized_expressions() {
 
     let group_result = eval_with_data("-(1 + 2) * 3", json!({}), json!({}));
     assert_eq!(group_result, Value::Number(-9.0));
+}
+
+#[test]
+fn not_function_alias_matches_unary_not_operator() {
+    let from_operator = eval_with_data("!IND.MM.AGE", json!({"IND.MM.AGE": 0}), json!({}));
+    let from_function = eval_with_data("NOT(IND.MM.AGE)", json!({"IND.MM.AGE": 0}), json!({}));
+    assert_eq!(from_operator, from_function);
+    assert_eq!(from_function, Value::Bool(true));
+}
+
+#[test]
+fn unknown_function_fails_during_compile() {
+    let err = compile_formula("BOGUS(1)").expect_err("unknown function should fail compile");
+    assert_eq!(
+        err,
+        FormulaError::UnknownFunction {
+            name: "BOGUS".to_string()
+        }
+    );
+}
+
+#[test]
+fn malformed_aggregate_expression_fails_compile() {
+    let formula = "AGGREGATE(\"SUM\", \"3.1A\", IND.CCODE=@IND.CCODE && DISAG_ADMIN2 == @DISAG_ADMIN2 && (!ISBLANK(DISAG_AGE_SEX) || !ISBLANK(DISAG_POPTYPE) || !ISBLANK(DISAG_DISAB), AMOUNT_TGI)";
+    let err = compile_formula(formula).expect_err("malformed expression should fail compile");
+    assert!(matches!(err, FormulaError::Parse { .. }));
 }
 
 #[test]
@@ -142,6 +170,25 @@ fn json_resolver_lookup_scans_foreign_records() {
 }
 
 #[test]
+fn json_resolver_lookup_allows_unquoted_form_id() {
+    let mut foreign = HashMap::new();
+    foreign.insert(
+        "FORM1".to_string(),
+        Arc::new(vec![
+            json!({"DISAG_ADMIN2.REFCODE": "FR1.2", "AMOUNT_TGI": 10}),
+            json!({"DISAG_ADMIN2.REFCODE": "FR1.3", "AMOUNT_TGI": 42}),
+        ]),
+    );
+    let result = eval_with_foreign_data(
+        "LOOKUP(FORM1, DISAG_ADMIN2.REFCODE == @DISAG_ADMIN2.REFCODE, AMOUNT_TGI * 2)",
+        json!({"DISAG_ADMIN2.REFCODE": "FR1.3"}),
+        json!({"DISAG_ADMIN2.REFCODE": "FR1.3"}),
+        foreign,
+    );
+    assert_eq!(result, Value::Number(84.0));
+}
+
+#[test]
 fn json_resolver_aggregate_scans_foreign_records() {
     let mut foreign = HashMap::new();
     foreign.insert(
@@ -154,6 +201,26 @@ fn json_resolver_aggregate_scans_foreign_records() {
     );
     let result = eval_with_foreign_data(
         "AGGREGATE(\"SUM\", \"FORM2\", DISAG_ADMIN2.REFCODE == @DISAG_ADMIN2.REFCODE, AMOUNT_TGI * 2)",
+        json!({"DISAG_ADMIN2.REFCODE": "FR1.3"}),
+        json!({"DISAG_ADMIN2.REFCODE": "FR1.3"}),
+        foreign,
+    );
+    assert_eq!(result, Value::Number(30.0));
+}
+
+#[test]
+fn json_resolver_aggregate_allows_unquoted_function_and_form_id() {
+    let mut foreign = HashMap::new();
+    foreign.insert(
+        "FORM2".to_string(),
+        Arc::new(vec![
+            json!({"DISAG_ADMIN2.REFCODE": "FR1.3", "AMOUNT_TGI": 10}),
+            json!({"DISAG_ADMIN2.REFCODE": "FR1.3", "AMOUNT_TGI": 5}),
+            json!({"DISAG_ADMIN2.REFCODE": "FR1.2", "AMOUNT_TGI": 50}),
+        ]),
+    );
+    let result = eval_with_foreign_data(
+        "AGGREGATE(SUM, FORM2, DISAG_ADMIN2.REFCODE == @DISAG_ADMIN2.REFCODE, AMOUNT_TGI * 2)",
         json!({"DISAG_ADMIN2.REFCODE": "FR1.3"}),
         json!({"DISAG_ADMIN2.REFCODE": "FR1.3"}),
         foreign,
@@ -217,6 +284,61 @@ fn json_resolver_aggregate_allows_blank_criteria() {
         foreign,
     );
     assert_eq!(result, Value::Number(130.0));
+}
+
+#[test]
+fn aggregate_sum_returns_blank_when_no_matching_records() {
+    let mut foreign = HashMap::new();
+    foreign.insert(
+        "FORM2".to_string(),
+        Arc::new(vec![json!({"KEY": "A", "AMOUNT_TGI": 10})]),
+    );
+    let result = eval_with_foreign_data(
+        "AGGREGATE(SUM, FORM2, KEY == \"NO_MATCH\", AMOUNT_TGI)",
+        json!({}),
+        json!({}),
+        foreign,
+    );
+    assert_eq!(result, Value::Null);
+}
+
+#[test]
+fn aggregate_sum_returns_blank_when_all_values_blank() {
+    let mut foreign = HashMap::new();
+    foreign.insert(
+        "FORM2".to_string(),
+        Arc::new(vec![
+            json!({"KEY": "A", "AMOUNT_TGI": null}),
+            json!({"KEY": "A", "AMOUNT_TGI": ""}),
+        ]),
+    );
+    let result = eval_with_foreign_data(
+        "AGGREGATE(SUM, FORM2, KEY == \"A\", AMOUNT_TGI)",
+        json!({}),
+        json!({}),
+        foreign,
+    );
+    assert_eq!(result, Value::Null);
+}
+
+#[test]
+fn aggregate_sum_ignores_blank_values_when_non_blank_exists() {
+    let mut foreign = HashMap::new();
+    foreign.insert(
+        "FORM2".to_string(),
+        Arc::new(vec![
+            json!({"KEY": "A", "AMOUNT_TGI": null}),
+            json!({"KEY": "A", "AMOUNT_TGI": ""}),
+            json!({"KEY": "A", "AMOUNT_TGI": 3}),
+        ]),
+    );
+    let result = eval_with_foreign_data(
+        "AGGREGATE(SUM, FORM2, KEY == \"A\", AMOUNT_TGI)",
+        json!({}),
+        json!({}),
+        foreign,
+    );
+    assert_eq!(result, Value::Number(3.0));
 }
 
 #[test]

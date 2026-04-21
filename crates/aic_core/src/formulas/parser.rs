@@ -85,7 +85,7 @@ pub enum Expr {
 
 /// Parses a full formula string into an [`Expr`], mapping Pest failures to [`FormulaError::Parse`].
 pub fn parse_expression(input: &str) -> Result<Expr, FormulaError> {
-    let mut parsed = ExprParser::parse(Rule::expr, input).map_err(|error| {
+    let mut parsed = ExprParser::parse(Rule::full_expr, input).map_err(|error| {
         let position = match error.location {
             pest::error::InputLocation::Pos(p) => p,
             pest::error::InputLocation::Span((p, _)) => p,
@@ -105,6 +105,7 @@ pub fn parse_expression(input: &str) -> Result<Expr, FormulaError> {
 /// Dispatches on Pest [`Rule`] to build nested [`Expr`] nodes.
 fn build_expr(pair: Pair<'_, Rule>) -> Result<Expr, FormulaError> {
     match pair.as_rule() {
+        Rule::full_expr => build_expr(single_inner(pair)?),
         Rule::expr => build_expr(single_inner(pair)?),
         Rule::logical_or => fold_binary(pair, build_logical_or_op, build_expr),
         Rule::logical_and => fold_binary(pair, build_logical_and_op, build_expr),

@@ -68,16 +68,66 @@ fn compile_expr(expr: Expr) -> Result<CompiledExpr, FormulaError> {
             }))
         }
         Expr::Function { name, args } => {
+            let upper_name = name.to_ascii_uppercase();
             let mut compiled_args = Vec::with_capacity(args.len());
             for arg in args {
                 compiled_args.push(compile_expr(arg)?);
             }
-            let upper_name = name.to_ascii_uppercase();
+            if upper_name == "NOT" {
+                if compiled_args.len() != 1 {
+                    return Err(FormulaError::FunctionArity {
+                        name: upper_name,
+                        expected: "exact",
+                        got: compiled_args.len(),
+                    });
+                }
+                let expr = compiled_args
+                    .into_iter()
+                    .next()
+                    .expect("NOT arity already validated");
+                return Ok(CompiledExpr::Unary {
+                    op: UnaryOp::Not,
+                    expr: Box::new(expr),
+                });
+            }
+
+            if !is_supported_function(upper_name.as_str()) {
+                return Err(FormulaError::UnknownFunction { name: upper_name });
+            }
+            coerce_identifier_args_to_string_literals(upper_name.as_str(), &mut compiled_args);
+
             Ok(CompiledExpr::Function {
                 name: Arc::from(name),
                 upper_name: Arc::from(upper_name),
                 args: Arc::from(compiled_args),
             })
         }
+    }
+}
+
+fn is_supported_function(name: &str) -> bool {
+    matches!(
+        name,
+        "IF" | "COALESCE" | "ISBLANK" | "ISNUMBER" | "SUM" | "COUNT" | "CONCAT" | "LOOKUP"
+            | "AGGREGATE"
+    )
+}
+
+fn coerce_identifier_args_to_string_literals(name: &str, args: &mut [CompiledExpr]) {
+    let indexes: &[usize] = match name {
+        "LOOKUP" => &[0],
+        "AGGREGATE" => &[0, 1],
+        _ => &[],
+    };
+
+    for index in indexes {
+        let Some(CompiledExpr::Variable(path)) = args.get_mut(*index) else {
+            continue;
+        };
+        if path.originating {
+            continue;
+        }
+        let text = path.segments.join(".");
+        args[*index] = CompiledExpr::Literal(Value::String(text));
     }
 }

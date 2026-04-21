@@ -63,6 +63,7 @@ Resolver behavior supports both styles:
 
 - `!expr`
 - `-expr`
+- `NOT(expr)` (function alias for `!expr`)
 
 ### Arithmetic
 
@@ -154,6 +155,12 @@ Function names are case-insensitive at parse time (normalized to uppercase for d
 - Arity: 1
 - Returns `true` only when runtime type is `Number`
 
+### `NOT(value)`
+
+- Arity: 1
+- Alias for unary `!value`
+- Returns boolean negation of `value` truthiness
+
 ### `SUM(arg1, arg2, ...)`
 
 - Arity: 1..N
@@ -174,6 +181,7 @@ Function names are case-insensitive at parse time (normalized to uppercase for d
 
 - Arity: 3
 - Delegates to resolver: `resolver.lookup(...)`
+- `formId` may be passed as a quoted string (`"FORM1"`) or an unquoted identifier (`FORM1`)
 - In external calculations, `formId` may be either:
   - exact form id, or
   - unique prefix of a form label (resolved once before execution)
@@ -189,6 +197,8 @@ Function names are case-insensitive at parse time (normalized to uppercase for d
 
 - Arity: 4
 - Delegates to resolver: `resolver.aggregate(...)`
+- `function` and `formId` may be passed as quoted strings or unquoted identifiers
+  (for example `AGGREGATE(SUM, FORM2, ...)`)
 - In external calculations, `formId` may be either:
   - exact form id, or
   - unique prefix of a form label (resolved once before execution)
@@ -206,7 +216,7 @@ Function names are case-insensitive at parse time (normalized to uppercase for d
 Possible error classes include:
 
 - Parse errors (`FormulaError::Parse`)
-- Unknown function (`FormulaError::UnknownFunction`)
+- Unknown function (`FormulaError::UnknownFunction`, raised during compile)
 - Function arity mismatch (`FormulaError::FunctionArity`)
 - Eval errors (for example division by zero)
 

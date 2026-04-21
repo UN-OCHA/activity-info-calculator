@@ -2,6 +2,7 @@
 
 WHITESPACE = _{ " " | "\t" | "\r" | "\n" }
 
+full_expr = { SOI ~ expr ~ EOI }
 expr = { logical_or }
 
 logical_or  = { logical_and ~ (or_op ~ logical_and)* }
@@ -13,9 +14,9 @@ unary       = { not_op | neg_op | atom }
 
 atom = _{
     function_call
-    | dotted_name
     | boolean
     | number
+    | dotted_name
     | string
     | "(" ~ expr ~ ")"
 }
@@ -24,8 +25,8 @@ function_call = { name ~ "(" ~ (expr ~ ("," ~ expr)*)? ~ ")" }
 dotted_name   = { originating? ~ name ~ ("." ~ name)* }
 
 originating = { "@" }
-name        = @{ ASCII_ALPHA ~ (ASCII_ALPHANUMERIC | "_")* }
-number      = @{ "-"? ~ ASCII_DIGIT+ ~ ("." ~ ASCII_DIGIT+)? }
+name        = @{ ASCII_ALPHANUMERIC ~ (ASCII_ALPHANUMERIC | "_")* }
+number      = @{ "-"? ~ ASCII_DIGIT+ ~ ("." ~ ASCII_DIGIT+)? ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
 boolean     = { "true" | "false" }
 string      = ${ "\"" ~ inner_str ~ "\"" }
 inner_str   = @{ (!("\"" | "\\") ~ ANY)* ~ (escape ~ inner_str)? }

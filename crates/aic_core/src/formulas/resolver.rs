@@ -229,8 +229,12 @@ impl FormulaResolver for JsonResolver<'_> {
             }
         }
         let criteria_is_blank = is_blank_criteria_expr(criteria);
+        let mut scanned_count = 0usize;
+        let mut criteria_match_count = 0usize;
+        let mut expression_non_blank_count = 0usize;
         let mut values = Vec::new();
         for record in records.iter() {
+            scanned_count += 1;
             let scoped = JsonResolver::new_with_context_and_memo(
                 record,
                 Some(self.origin),
@@ -245,7 +249,30 @@ impl FormulaResolver for JsonResolver<'_> {
                     continue;
                 }
             }
+            criteria_match_count += 1;
             let expression_value = evaluate_node(expression, &scoped)?;
+            if form_id == "3.1A" && criteria_match_count <= 5 {
+                tracing::debug!(
+                    "aggregate match sample [{}]: IND.CCODE={:?}, DISAG_ADMIN2={:?}, DISAG_ADMIN2.REFCODE={:?}, DISAG_AGE_SEX={:?}, DISAG_AGE_SEX.REFCODE={:?}, DISAG_POPTYPE={:?}, DISAG_POPTYPE.REFCODE={:?}, DISAG_DISAB={:?}, DISAG_DISAB.REFCODE={:?}, AMOUNT_TGI={:?}, expr_value={:?}",
+                    criteria_match_count,
+                    record.get("IND.CCODE"),
+                    record.get("DISAG_ADMIN2"),
+                    record.get("DISAG_ADMIN2.REFCODE"),
+                    record.get("DISAG_AGE_SEX"),
+                    record.get("DISAG_AGE_SEX.REFCODE"),
+                    record.get("DISAG_POPTYPE"),
+                    record.get("DISAG_POPTYPE.REFCODE"),
+                    record.get("DISAG_DISAB"),
+                    record.get("DISAG_DISAB.REFCODE"),
+                    record.get("AMOUNT_TGI"),
+                    expression_value
+                );
+            }
+            if !matches!(expression_value, Value::Null)
+                && !matches!(expression_value, Value::String(ref s) if s.trim().is_empty())
+            {
+                expression_non_blank_count += 1;
+            }
             values.push(expression_value);
         }
 
@@ -261,20 +288,46 @@ impl FormulaResolver for JsonResolver<'_> {
             return Ok(Value::Null);
         }
 
+        let numeric_values = values
+            .iter()
+            .filter_map(non_blank_number)
+            .collect::<Vec<f64>>();
+
         let result = match function.as_str() {
-            "SUM" => Value::Number(values.iter().map(number).sum()),
+            "SUM" => {
+                if numeric_values.is_empty() {
+                    Value::Null
+                } else {
+                    Value::Number(numeric_values.iter().sum())
+                }
+            }
             "COUNT" => Value::Number(values.len() as f64),
             "MIN" => {
-                let min = values.iter().map(number).fold(f64::INFINITY, f64::min);
-                Value::Number(min)
+                if numeric_values.is_empty() {
+                    Value::Null
+                } else {
+                    let min = numeric_values.iter().copied().fold(f64::INFINITY, f64::min);
+                    Value::Number(min)
+                }
             }
             "MAX" => {
-                let max = values.iter().map(number).fold(f64::NEG_INFINITY, f64::max);
-                Value::Number(max)
+                if numeric_values.is_empty() {
+                    Value::Null
+                } else {
+                    let max = numeric_values
+                        .iter()
+                        .copied()
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    Value::Number(max)
+                }
             }
             "AVG" => {
-                let sum: f64 = values.iter().map(number).sum();
-                Value::Number(sum / values.len() as f64)
+                if numeric_values.is_empty() {
+                    Value::Null
+                } else {
+                    let sum: f64 = numeric_values.iter().sum();
+                    Value::Number(sum / numeric_values.len() as f64)
+                }
             }
             _ => {
                 return Err(FormulaError::Eval(format!(
@@ -283,10 +336,30 @@ impl FormulaResolver for JsonResolver<'_> {
                 )));
             }
         };
+        tracing::debug!(
+            "aggregate debug: function={}, form_ref={}, resolved_form_id={}, scanned={}, criteria_matches={}, expr_values={}, expr_non_blank={}, numeric_values={}, result={:?}",
+            function,
+            form_id,
+            resolved_form_id,
+            scanned_count,
+            criteria_match_count,
+            values.len(),
+            expression_non_blank_count,
+            numeric_values.len(),
+            result
+        );
         if let (Some(key), Some(memo)) = (&memo_key, self.aggregate_memo) {
             memo.borrow_mut().insert(key.clone(), result.clone());
         }
         Ok(result)
+    }
+}
+
+fn non_blank_number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Null => None,
+        Value::String(v) if v.trim().is_empty() => None,
+        _ => Some(number(value)),
     }
 }
 
