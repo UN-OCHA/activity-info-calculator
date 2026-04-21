@@ -717,21 +717,35 @@ impl ExternalCalculationRunner {
             .filter(|r| r.label.starts_with(form_ref))
             .collect();
 
-        match matches.as_slice() {
-            [single] => Ok(single.id.clone()),
-            [] => Err(anyhow::anyhow!(
+        if matches.is_empty() {
+            return Err(anyhow::anyhow!(
                 "form reference '{}' did not match any form id or label prefix",
                 form_ref
-            )),
+            ));
+        }
+
+        let preferred = matches
+            .iter()
+            .copied()
+            .filter(|resource| is_boundary_prefixed_match(resource.label.as_str(), form_ref))
+            .collect::<Vec<_>>();
+        let candidates = if preferred.is_empty() {
+            matches
+        } else {
+            preferred
+        };
+
+        match candidates.as_slice() {
+            [single] => Ok(single.id.clone()),
             _ => {
-                let candidates = matches
+                let labels = candidates
                     .iter()
                     .map(|r| format!("{} ({})", r.label, r.id))
                     .join(", ");
                 Err(anyhow::anyhow!(
                     "form reference '{}' is ambiguous; matches: {}",
                     form_ref,
-                    candidates
+                    labels
                 ))
             }
         }
@@ -1088,4 +1102,27 @@ fn literal_to_filter_value(value: &Value) -> Option<String> {
         Value::Number(v) => v.to_string(),
         Value::Bool(v) => v.to_string(),
     })
+}
+
+fn is_boundary_prefixed_match(label: &str, form_ref: &str) -> bool {
+    label
+        .strip_prefix(form_ref)
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('_'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_boundary_prefixed_match;
+
+    #[test]
+    fn boundary_prefixed_match_accepts_exact_and_underscore() {
+        assert!(is_boundary_prefixed_match("3.1", "3.1"));
+        assert!(is_boundary_prefixed_match("3.1_Indicators", "3.1"));
+    }
+
+    #[test]
+    fn boundary_prefixed_match_rejects_longer_alnum_continuation() {
+        assert!(!is_boundary_prefixed_match("3.1A_Indicators", "3.1"));
+        assert!(!is_boundary_prefixed_match("3.10_Indicators", "3.1"));
+    }
 }
