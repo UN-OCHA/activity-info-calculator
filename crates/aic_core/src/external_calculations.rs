@@ -12,6 +12,7 @@ use crate::formulas::{
 use crate::utils;
 use anyhow::{Context, Result};
 use futures::future::try_join_all;
+use futures::stream::{self, StreamExt, TryStreamExt};
 use itertools::Itertools;
 use openapi_activityinfo::models::{
     DatabaseTree, QueryRowsColumn, QueryRowsFilterSet, QueryRowsRequest, QueryRowsRowSource,
@@ -26,6 +27,8 @@ use std::time::Instant;
 
 const CALCULATION_FORMULAS_FORM_PREFIX: &str = "0.3.4";
 const USE_QUERY_ROWS_FETCH: bool = true;
+const UPDATE_FORM_RECORDS_BATCH_SIZE: usize = 200;
+const UPDATE_FORM_RECORDS_MAX_CONCURRENCY: usize = 4;
 
 /* ---------- Models ---------- */
 
@@ -1024,14 +1027,36 @@ impl ExternalCalculationRunner {
             exec_ctx.formula_record.repeat
         );
 
-        let update_result = self
-            .transport
-            .update_form_records(UpdateFormRecordsDto { changes: updates })
-            .await;
-        if let Err(err) = update_result {
-            tracing::error!("update form records failed: {err:?}");
-            return Err(err).context("failed to update form records");
-        }
+        let update_batches = updates
+            .into_iter()
+            .chunks(UPDATE_FORM_RECORDS_BATCH_SIZE)
+            .into_iter()
+            .map(|batch| batch.collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+
+        tracing::debug!(
+            "sending {} update_form_records batch(es) with batch_size={} and max_concurrency={}",
+            update_batches.len(),
+            UPDATE_FORM_RECORDS_BATCH_SIZE,
+            UPDATE_FORM_RECORDS_MAX_CONCURRENCY
+        );
+
+        stream::iter(update_batches.into_iter().enumerate())
+            .map(|(batch_idx, batch)| {
+                let transport = self.transport.clone();
+                async move {
+                    transport
+                        .update_form_records(UpdateFormRecordsDto { changes: batch })
+                        .await
+                        .with_context(|| {
+                            format!("failed update_form_records batch {}", batch_idx + 1)
+                        })
+                }
+            })
+            .buffer_unordered(UPDATE_FORM_RECORDS_MAX_CONCURRENCY)
+            .try_collect::<Vec<_>>()
+            .await
+            .context("failed to update form records")?;
 
         tracing::info!(
             "updated {} form records in form {} (formula {}, repeat {}/{})",
