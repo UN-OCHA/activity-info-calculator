@@ -326,6 +326,8 @@ impl ExternalCalculationRunner {
             let fetch_us = fetch_start.elapsed().as_micros();
             let lookup_memo = RefCell::new(HashMap::<String, Value>::new());
             let aggregate_memo = RefCell::new(HashMap::<String, Value>::new());
+            let aggregate_prefilter_index_memo =
+                RefCell::new(HashMap::<String, HashMap<String, Vec<usize>>>::new());
             let mut eval_us = 0_u128;
             let mut update_us = 0_u128;
             let mut formulas_run = 0_usize;
@@ -364,6 +366,7 @@ impl ExternalCalculationRunner {
                     &plan.form_ref_to_id,
                     &lookup_memo,
                     &aggregate_memo,
+                    &aggregate_prefilter_index_memo,
                 )?;
                 repeat_updates_count += updates.len();
                 eval_us += eval_start.elapsed().as_micros();
@@ -372,7 +375,7 @@ impl ExternalCalculationRunner {
                 update_us += update_start.elapsed().as_micros();
             }
             tracing::debug!(
-                "repeat {}/{} for {}: records={}, formulas={}, updates={}, fetch_us={}, eval_us={}, update_us={}, total_us={}, lookup_memo_entries={}, aggregate_memo_entries={}, query_rows_calls={}, fallback_get_form_calls={}",
+                "repeat {}/{} for {}: records={}, formulas={}, updates={}, fetch_us={}, eval_us={}, update_us={}, total_us={}, lookup_memo_entries={}, aggregate_memo_entries={}, aggregate_prefilter_index_entries={}, query_rows_calls={}, fallback_get_form_calls={}",
                 repeat_idx + 1,
                 max_repeat,
                 form_label,
@@ -385,6 +388,7 @@ impl ExternalCalculationRunner {
                 repeat_start.elapsed().as_micros(),
                 lookup_memo.borrow().len(),
                 aggregate_memo.borrow().len(),
+                aggregate_prefilter_index_memo.borrow().len(),
                 fetch_counters.query_rows_calls,
                 fetch_counters.fallback_get_form_calls
             );
@@ -415,6 +419,7 @@ impl ExternalCalculationRunner {
         form_ref_to_id: &HashMap<String, String>,
         lookup_memo: &RefCell<HashMap<String, Value>>,
         aggregate_memo: &RefCell<HashMap<String, Value>>,
+        aggregate_prefilter_index_memo: &RefCell<HashMap<String, HashMap<String, Vec<usize>>>>,
     ) -> Result<Vec<RecordUpdateDto>> {
         let mut updates: Vec<RecordUpdateDto> = Vec::new();
 
@@ -429,6 +434,7 @@ impl ExternalCalculationRunner {
                 Some(form_ref_to_id),
                 Some(lookup_memo),
                 Some(aggregate_memo),
+                Some(aggregate_prefilter_index_memo),
             );
 
             if !evaluate_compiled(filter, &resolver)?.is_truthy() {
@@ -955,9 +961,66 @@ impl ExternalCalculationRunner {
         by_form
             .into_iter()
             .filter_map(|(form_id, groups)| {
-                (groups.len() == 1).then(|| (form_id, groups.into_iter().next().unwrap()))
+                Self::merge_filter_set_groups(&groups).map(|merged| (form_id, merged))
             })
             .collect()
+    }
+
+    /// Safely merges multiple formula-derived filter groups for one form.
+    ///
+    /// Merge is allowed only when every group constrains the same set of columns. In that case,
+    /// unioning per-column values yields a superset filter (no underfetch) while reducing overfetch
+    /// versus loading the full form.
+    fn merge_filter_set_groups(groups: &[Vec<QueryRowsFilterSet>]) -> Option<Vec<QueryRowsFilterSet>> {
+        let first = groups.first()?;
+
+        fn normalized_columns(group: &[QueryRowsFilterSet]) -> Option<Vec<String>> {
+            let mut columns = group
+                .iter()
+                .map(|set| set.column_formula.clone())
+                .collect::<Vec<_>>();
+            columns.sort();
+            let mut deduped = columns.clone();
+            deduped.dedup();
+            if deduped.len() != columns.len() {
+                return None;
+            }
+            Some(columns)
+        }
+
+        let expected_columns = normalized_columns(first)?;
+        if groups
+            .iter()
+            .skip(1)
+            .any(|group| normalized_columns(group).as_ref() != Some(&expected_columns))
+        {
+            return None;
+        }
+
+        let mut values_by_column: HashMap<String, HashSet<String>> = HashMap::new();
+        for group in groups {
+            for set in group {
+                values_by_column
+                    .entry(set.column_formula.clone())
+                    .or_default()
+                    .extend(set.values.iter().cloned());
+            }
+        }
+
+        let mut merged = expected_columns
+            .into_iter()
+            .map(|column| {
+                let mut values = values_by_column
+                    .remove(&column)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect::<Vec<_>>();
+                values.sort();
+                QueryRowsFilterSet::new(column, values)
+            })
+            .collect::<Vec<_>>();
+        merged.sort_by(|a, b| a.column_formula.cmp(&b.column_formula));
+        Some(merged)
     }
 
     /// Turns a criteria expression into `QueryRowsFilterSet` entries when it is a conjunction of simple equalities.
@@ -1137,7 +1200,8 @@ fn is_boundary_prefixed_match(label: &str, form_ref: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_boundary_prefixed_match;
+    use super::{is_boundary_prefixed_match, ExternalCalculationRunner};
+    use openapi_activityinfo::models::QueryRowsFilterSet;
 
     #[test]
     fn boundary_prefixed_match_accepts_exact_and_underscore() {
@@ -1149,5 +1213,45 @@ mod tests {
     fn boundary_prefixed_match_rejects_longer_alnum_continuation() {
         assert!(!is_boundary_prefixed_match("3.1A_Indicators", "3.1"));
         assert!(!is_boundary_prefixed_match("3.10_Indicators", "3.1"));
+    }
+
+    #[test]
+    fn merge_filter_set_groups_unions_values_when_columns_match() {
+        let groups = vec![
+            vec![
+                QueryRowsFilterSet::new("A".to_string(), vec!["x".to_string()]),
+                QueryRowsFilterSet::new("B".to_string(), vec!["1".to_string()]),
+            ],
+            vec![
+                QueryRowsFilterSet::new("A".to_string(), vec!["y".to_string()]),
+                QueryRowsFilterSet::new("B".to_string(), vec!["2".to_string()]),
+            ],
+        ];
+
+        let merged = ExternalCalculationRunner::merge_filter_set_groups(&groups)
+            .expect("groups should merge");
+
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].column_formula, "A");
+        assert_eq!(merged[0].values, vec!["x".to_string(), "y".to_string()]);
+        assert_eq!(merged[1].column_formula, "B");
+        assert_eq!(merged[1].values, vec!["1".to_string(), "2".to_string()]);
+    }
+
+    #[test]
+    fn merge_filter_set_groups_rejects_mismatched_column_sets() {
+        let groups = vec![
+            vec![QueryRowsFilterSet::new(
+                "A".to_string(),
+                vec!["x".to_string()],
+            )],
+            vec![QueryRowsFilterSet::new(
+                "B".to_string(),
+                vec!["1".to_string()],
+            )],
+        ];
+
+        let merged = ExternalCalculationRunner::merge_filter_set_groups(&groups);
+        assert!(merged.is_none());
     }
 }

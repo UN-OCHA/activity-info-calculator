@@ -2,7 +2,7 @@
 //! for `serde_json::Value` rows (current record, optional origin, foreign forms, memos).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::Value as JsonValue;
@@ -47,6 +47,8 @@ pub struct JsonResolver<'a> {
     form_ref_to_id: Option<&'a HashMap<String, String>>,
     lookup_memo: Option<&'a RefCell<HashMap<String, Value>>>,
     aggregate_memo: Option<&'a RefCell<HashMap<String, Value>>>,
+    aggregate_prefilter_index_memo:
+        Option<&'a RefCell<HashMap<String, HashMap<String, Vec<usize>>>>>,
 }
 
 impl<'a> JsonResolver<'a> {
@@ -78,6 +80,7 @@ impl<'a> JsonResolver<'a> {
             form_ref_to_id,
             None,
             None,
+            None,
         )
     }
 
@@ -89,6 +92,9 @@ impl<'a> JsonResolver<'a> {
         form_ref_to_id: Option<&'a HashMap<String, String>>,
         lookup_memo: Option<&'a RefCell<HashMap<String, Value>>>,
         aggregate_memo: Option<&'a RefCell<HashMap<String, Value>>>,
+        aggregate_prefilter_index_memo: Option<
+            &'a RefCell<HashMap<String, HashMap<String, Vec<usize>>>>,
+        >,
     ) -> Self {
         Self {
             current,
@@ -97,7 +103,54 @@ impl<'a> JsonResolver<'a> {
             form_ref_to_id,
             lookup_memo,
             aggregate_memo,
+            aggregate_prefilter_index_memo,
         }
+    }
+}
+
+impl JsonResolver<'_> {
+    fn prefilter_candidate_indices(
+        &self,
+        resolved_form_id: &str,
+        records: &Arc<Vec<JsonValue>>,
+        conditions: &[PrefilterCondition],
+    ) -> Option<Vec<usize>> {
+        if conditions.is_empty() {
+            return None;
+        }
+        let index_memo = self.aggregate_prefilter_index_memo?;
+        let prefilter_signature = conditions
+            .iter()
+            .map(PrefilterCondition::signature)
+            .collect::<Vec<_>>()
+            .join("|");
+        let prefilter_index_key = format!("prefilter|{}|{}", resolved_form_id, prefilter_signature);
+        let target_key = prefilter_conditions_key_for_origin(self, conditions);
+        let needs_build = {
+            let memo = index_memo.borrow();
+            !memo.contains_key(&prefilter_index_key)
+        };
+        if needs_build {
+            let mut built = HashMap::<String, Vec<usize>>::new();
+            for (idx, record) in records.iter().enumerate() {
+                let scoped = JsonResolver::new_with_context_and_memo(
+                    record,
+                    Some(self.origin),
+                    self.foreign_by_form_id,
+                    self.form_ref_to_id,
+                    self.lookup_memo,
+                    self.aggregate_memo,
+                    self.aggregate_prefilter_index_memo,
+                );
+                let key = prefilter_conditions_key_for_record(&scoped, conditions);
+                built.entry(key).or_default().push(idx);
+            }
+            index_memo.borrow_mut().insert(prefilter_index_key.clone(), built);
+        }
+        let memo = index_memo.borrow();
+        memo.get(&prefilter_index_key)
+            .and_then(|index| index.get(&target_key))
+            .cloned()
     }
 }
 
@@ -171,6 +224,7 @@ impl FormulaResolver for JsonResolver<'_> {
                 self.form_ref_to_id,
                 self.lookup_memo,
                 self.aggregate_memo,
+                self.aggregate_prefilter_index_memo,
             );
             if !criteria_is_blank {
                 let criteria_value = evaluate_node(criteria, &scoped)?;
@@ -222,18 +276,28 @@ impl FormulaResolver for JsonResolver<'_> {
         };
 
         let function = function.to_ascii_uppercase();
-        let memo_key = aggregate_memo_key(&function, resolved_form_id, criteria, expression);
+        let memo_key =
+            aggregate_memo_key(self, &function, resolved_form_id, criteria, expression);
         if let (Some(key), Some(memo)) = (&memo_key, self.aggregate_memo) {
             if let Some(hit) = memo.borrow().get(key) {
                 return Ok(hit.clone());
             }
         }
+        let prefilter_conditions = collect_prefilter_conditions(criteria);
+        let prefilter_candidates =
+            self.prefilter_candidate_indices(resolved_form_id, records, &prefilter_conditions);
         let criteria_is_blank = is_blank_criteria_expr(criteria);
         let mut scanned_count = 0usize;
         let mut criteria_match_count = 0usize;
         let mut expression_non_blank_count = 0usize;
         let mut values = Vec::new();
-        for record in records.iter() {
+        let iter: Box<dyn Iterator<Item = &JsonValue>> = if let Some(indices) = prefilter_candidates.as_ref()
+        {
+            Box::new(indices.iter().filter_map(|idx| records.get(*idx)))
+        } else {
+            Box::new(records.iter())
+        };
+        for record in iter {
             scanned_count += 1;
             let scoped = JsonResolver::new_with_context_and_memo(
                 record,
@@ -242,6 +306,7 @@ impl FormulaResolver for JsonResolver<'_> {
                 self.form_ref_to_id,
                 self.lookup_memo,
                 self.aggregate_memo,
+                self.aggregate_prefilter_index_memo,
             );
             if !criteria_is_blank {
                 let criteria_value = evaluate_node(criteria, &scoped)?;
@@ -405,18 +470,32 @@ fn lookup_memo_key(
 
 /// Cache key for `AGGREGATE` when criteria/expression do not reference `@`.
 fn aggregate_memo_key(
+    resolver: &JsonResolver<'_>,
     function: &str,
     resolved_form_id: &str,
     criteria: &CompiledExpr,
     expression: &CompiledExpr,
 ) -> Option<String> {
-    if contains_originating_ref(criteria) || contains_originating_ref(expression) {
-        return None;
-    }
-    Some(format!(
+    let mut key = format!(
         "aggregate|{}|{}|{:?}|{:?}",
         function, resolved_form_id, criteria, expression
-    ))
+    );
+
+    let mut originating_paths = HashSet::new();
+    collect_originating_paths(criteria, &mut originating_paths);
+    collect_originating_paths(expression, &mut originating_paths);
+
+    if !originating_paths.is_empty() {
+        let mut paths = originating_paths.into_iter().collect::<Vec<_>>();
+        paths.sort();
+        key.push_str("|origin:");
+        for path in paths {
+            key.push_str(&path.join("."));
+            key.push('=');
+            key.push_str(&format!("{:?};", resolver.resolve(&path, true)));
+        }
+    }
+    Some(key)
 }
 
 /// True if any variable in the subtree uses originating (`@`) resolution.
@@ -429,6 +508,124 @@ fn contains_originating_ref(expr: &CompiledExpr) -> bool {
             contains_originating_ref(left) || contains_originating_ref(right)
         }
         CompiledExpr::Function { args, .. } => args.iter().any(contains_originating_ref),
+    }
+}
+
+/// Collects all originating (`@`) variable paths used by the expression subtree.
+fn collect_originating_paths(expr: &CompiledExpr, out: &mut HashSet<Vec<String>>) {
+    match expr {
+        CompiledExpr::Literal(_) => {}
+        CompiledExpr::Variable(path) => {
+            if path.originating {
+                out.insert(path.segments.to_vec());
+            }
+        }
+        CompiledExpr::Unary { expr, .. } => collect_originating_paths(expr, out),
+        CompiledExpr::Binary { left, right, .. } => {
+            collect_originating_paths(left, out);
+            collect_originating_paths(right, out);
+        }
+        CompiledExpr::Function { args, .. } => {
+            for arg in args.iter() {
+                collect_originating_paths(arg, out);
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+enum PrefilterRhs {
+    OriginPath(Vec<String>),
+    Literal(Value),
+}
+
+#[derive(Clone)]
+struct PrefilterCondition {
+    foreign_path: Vec<String>,
+    rhs: PrefilterRhs,
+}
+
+impl PrefilterCondition {
+    fn signature(&self) -> String {
+        let rhs = match &self.rhs {
+            PrefilterRhs::OriginPath(path) => format!("@{}", path.join(".")),
+            PrefilterRhs::Literal(value) => format!("{:?}", value),
+        };
+        format!("{}=={}", self.foreign_path.join("."), rhs)
+    }
+}
+
+fn collect_prefilter_conditions(criteria: &CompiledExpr) -> Vec<PrefilterCondition> {
+    fn parse_prefilter_eq(left: &CompiledExpr, right: &CompiledExpr) -> Option<PrefilterCondition> {
+        let foreign_path = match left {
+            CompiledExpr::Variable(path) if !path.originating => path.segments.to_vec(),
+            _ => return None,
+        };
+        let rhs = match right {
+            CompiledExpr::Variable(path) if path.originating => {
+                PrefilterRhs::OriginPath(path.segments.to_vec())
+            }
+            CompiledExpr::Literal(value) => PrefilterRhs::Literal(value.clone()),
+            _ => return None,
+        };
+        Some(PrefilterCondition { foreign_path, rhs })
+    }
+
+    fn walk(expr: &CompiledExpr, out: &mut Vec<PrefilterCondition>) {
+        if let CompiledExpr::Binary { left, op, right } = expr {
+            match op {
+                crate::formulas::BinaryOp::And => {
+                    walk(left, out);
+                    walk(right, out);
+                }
+                crate::formulas::BinaryOp::Eq => {
+                    if let Some(cond) = parse_prefilter_eq(left, right) {
+                        out.push(cond);
+                    } else if let Some(cond) = parse_prefilter_eq(right, left) {
+                        out.push(cond);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    walk(criteria, &mut out);
+    out
+}
+
+fn prefilter_conditions_key_for_origin(
+    resolver: &JsonResolver<'_>,
+    conditions: &[PrefilterCondition],
+) -> String {
+    conditions
+        .iter()
+        .map(|cond| match &cond.rhs {
+            PrefilterRhs::OriginPath(path) => value_match_key(&resolver.resolve(path, true)),
+            PrefilterRhs::Literal(value) => value_match_key(value),
+        })
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+fn prefilter_conditions_key_for_record(
+    resolver: &JsonResolver<'_>,
+    conditions: &[PrefilterCondition],
+) -> String {
+    conditions
+        .iter()
+        .map(|cond| value_match_key(&resolver.resolve(&cond.foreign_path, false)))
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+fn value_match_key(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::Bool(v) => v.to_string(),
+        Value::Number(v) => v.to_string(),
+        Value::String(v) => v.clone(),
     }
 }
 
