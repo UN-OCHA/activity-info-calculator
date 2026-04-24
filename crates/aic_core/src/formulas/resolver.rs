@@ -2,8 +2,7 @@
 //! for `serde_json::Value` rows (current record, optional origin, foreign forms, memos).
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::HashMap;
 
 use serde_json::Value as JsonValue;
 
@@ -11,6 +10,9 @@ use crate::formulas::compiled::CompiledExpr;
 use crate::formulas::error::FormulaError;
 use crate::formulas::evaluator::evaluate_node;
 use crate::formulas::parser::Value;
+
+const USE_AGGREGATE_PREFILTER_INDEX: bool = false;
+const AGGREGATE_PREFILTER_MIN_ROWS: usize = 2000;
 
 /// Supplies field values and cross-form semantics while a formula is evaluated.
 pub trait FormulaResolver {
@@ -43,7 +45,9 @@ pub trait FormulaResolver {
 pub struct JsonResolver<'a> {
     current: &'a JsonValue,
     origin: &'a JsonValue,
-    foreign_by_form_id: Option<&'a HashMap<String, Arc<Vec<JsonValue>>>>,
+    foreign_by_form_id: Option<&'a HashMap<String, Vec<JsonValue>>>,
+    current_form_id: Option<&'a str>,
+    current_form_records: Option<&'a Vec<JsonValue>>,
     form_ref_to_id: Option<&'a HashMap<String, String>>,
     lookup_memo: Option<&'a RefCell<HashMap<String, Value>>>,
     aggregate_memo: Option<&'a RefCell<HashMap<String, Value>>>,
@@ -61,7 +65,7 @@ impl<'a> JsonResolver<'a> {
     pub fn new_with_foreign(
         current: &'a JsonValue,
         origin: Option<&'a JsonValue>,
-        foreign_by_form_id: Option<&'a HashMap<String, Arc<Vec<JsonValue>>>>,
+        foreign_by_form_id: Option<&'a HashMap<String, Vec<JsonValue>>>,
     ) -> Self {
         Self::new_with_context(current, origin, foreign_by_form_id, None)
     }
@@ -70,13 +74,15 @@ impl<'a> JsonResolver<'a> {
     pub fn new_with_context(
         current: &'a JsonValue,
         origin: Option<&'a JsonValue>,
-        foreign_by_form_id: Option<&'a HashMap<String, Arc<Vec<JsonValue>>>>,
+        foreign_by_form_id: Option<&'a HashMap<String, Vec<JsonValue>>>,
         form_ref_to_id: Option<&'a HashMap<String, String>>,
     ) -> Self {
         Self::new_with_context_and_memo(
             current,
             origin,
             foreign_by_form_id,
+            None,
+            None,
             form_ref_to_id,
             None,
             None,
@@ -88,7 +94,9 @@ impl<'a> JsonResolver<'a> {
     pub fn new_with_context_and_memo(
         current: &'a JsonValue,
         origin: Option<&'a JsonValue>,
-        foreign_by_form_id: Option<&'a HashMap<String, Arc<Vec<JsonValue>>>>,
+        foreign_by_form_id: Option<&'a HashMap<String, Vec<JsonValue>>>,
+        current_form_id: Option<&'a str>,
+        current_form_records: Option<&'a Vec<JsonValue>>,
         form_ref_to_id: Option<&'a HashMap<String, String>>,
         lookup_memo: Option<&'a RefCell<HashMap<String, Value>>>,
         aggregate_memo: Option<&'a RefCell<HashMap<String, Value>>>,
@@ -100,11 +108,21 @@ impl<'a> JsonResolver<'a> {
             current,
             origin: origin.unwrap_or(current),
             foreign_by_form_id,
+            current_form_id,
+            current_form_records,
             form_ref_to_id,
             lookup_memo,
             aggregate_memo,
             aggregate_prefilter_index_memo,
         }
+    }
+
+    fn records_for_form(&self, resolved_form_id: &str) -> Option<&Vec<JsonValue>> {
+        if self.current_form_id.is_some_and(|id| id == resolved_form_id) {
+            return self.current_form_records;
+        }
+        self.foreign_by_form_id
+            .and_then(|all| all.get(resolved_form_id))
     }
 }
 
@@ -112,10 +130,10 @@ impl JsonResolver<'_> {
     fn prefilter_candidate_indices(
         &self,
         resolved_form_id: &str,
-        records: &Arc<Vec<JsonValue>>,
+        records: &Vec<JsonValue>,
         conditions: &[PrefilterCondition],
     ) -> Option<Vec<usize>> {
-        if conditions.is_empty() {
+        if conditions.is_empty() || records.len() < AGGREGATE_PREFILTER_MIN_ROWS {
             return None;
         }
         let index_memo = self.aggregate_prefilter_index_memo?;
@@ -137,6 +155,8 @@ impl JsonResolver<'_> {
                     record,
                     Some(self.origin),
                     self.foreign_by_form_id,
+                    self.current_form_id,
+                    self.current_form_records,
                     self.form_ref_to_id,
                     self.lookup_memo,
                     self.aggregate_memo,
@@ -193,10 +213,7 @@ impl FormulaResolver for JsonResolver<'_> {
             .and_then(|map| map.get(form_id))
             .map(String::as_str)
             .unwrap_or(form_id);
-        let records = match self
-            .foreign_by_form_id
-            .and_then(|all| all.get(resolved_form_id))
-        {
+        let records = match self.records_for_form(resolved_form_id) {
             Some(records) => records,
             None => {
                 tracing::debug!(
@@ -221,6 +238,8 @@ impl FormulaResolver for JsonResolver<'_> {
                 record,
                 Some(self.origin),
                 self.foreign_by_form_id,
+                self.current_form_id,
+                self.current_form_records,
                 self.form_ref_to_id,
                 self.lookup_memo,
                 self.aggregate_memo,
@@ -259,10 +278,7 @@ impl FormulaResolver for JsonResolver<'_> {
             .and_then(|map| map.get(form_id))
             .map(String::as_str)
             .unwrap_or(form_id);
-        let records = match self
-            .foreign_by_form_id
-            .and_then(|all| all.get(resolved_form_id))
-        {
+        let records = match self.records_for_form(resolved_form_id) {
             Some(records) => records,
             None => {
                 tracing::debug!(
@@ -284,8 +300,11 @@ impl FormulaResolver for JsonResolver<'_> {
             }
         }
         let prefilter_conditions = collect_prefilter_conditions(criteria);
-        let prefilter_candidates =
-            self.prefilter_candidate_indices(resolved_form_id, records, &prefilter_conditions);
+        let prefilter_candidates = if USE_AGGREGATE_PREFILTER_INDEX {
+            self.prefilter_candidate_indices(resolved_form_id, records, &prefilter_conditions)
+        } else {
+            None
+        };
         let criteria_is_blank = is_blank_criteria_expr(criteria);
         let mut scanned_count = 0usize;
         let mut criteria_match_count = 0usize;
@@ -303,6 +322,8 @@ impl FormulaResolver for JsonResolver<'_> {
                 record,
                 Some(self.origin),
                 self.foreign_by_form_id,
+                self.current_form_id,
+                self.current_form_records,
                 self.form_ref_to_id,
                 self.lookup_memo,
                 self.aggregate_memo,
@@ -470,32 +491,20 @@ fn lookup_memo_key(
 
 /// Cache key for `AGGREGATE` when criteria/expression do not reference `@`.
 fn aggregate_memo_key(
-    resolver: &JsonResolver<'_>,
+    _resolver: &JsonResolver<'_>,
     function: &str,
     resolved_form_id: &str,
     criteria: &CompiledExpr,
     expression: &CompiledExpr,
 ) -> Option<String> {
-    let mut key = format!(
+    // Origin-dependent aggregate keys are expensive to build and often low-hit; skip memoization.
+    if contains_originating_ref(criteria) || contains_originating_ref(expression) {
+        return None;
+    }
+    Some(format!(
         "aggregate|{}|{}|{:?}|{:?}",
         function, resolved_form_id, criteria, expression
-    );
-
-    let mut originating_paths = HashSet::new();
-    collect_originating_paths(criteria, &mut originating_paths);
-    collect_originating_paths(expression, &mut originating_paths);
-
-    if !originating_paths.is_empty() {
-        let mut paths = originating_paths.into_iter().collect::<Vec<_>>();
-        paths.sort();
-        key.push_str("|origin:");
-        for path in paths {
-            key.push_str(&path.join("."));
-            key.push('=');
-            key.push_str(&format!("{:?};", resolver.resolve(&path, true)));
-        }
-    }
-    Some(key)
+    ))
 }
 
 /// True if any variable in the subtree uses originating (`@`) resolution.
@@ -508,28 +517,6 @@ fn contains_originating_ref(expr: &CompiledExpr) -> bool {
             contains_originating_ref(left) || contains_originating_ref(right)
         }
         CompiledExpr::Function { args, .. } => args.iter().any(contains_originating_ref),
-    }
-}
-
-/// Collects all originating (`@`) variable paths used by the expression subtree.
-fn collect_originating_paths(expr: &CompiledExpr, out: &mut HashSet<Vec<String>>) {
-    match expr {
-        CompiledExpr::Literal(_) => {}
-        CompiledExpr::Variable(path) => {
-            if path.originating {
-                out.insert(path.segments.to_vec());
-            }
-        }
-        CompiledExpr::Unary { expr, .. } => collect_originating_paths(expr, out),
-        CompiledExpr::Binary { left, right, .. } => {
-            collect_originating_paths(left, out);
-            collect_originating_paths(right, out);
-        }
-        CompiledExpr::Function { args, .. } => {
-            for arg in args.iter() {
-                collect_originating_paths(arg, out);
-            }
-        }
     }
 }
 

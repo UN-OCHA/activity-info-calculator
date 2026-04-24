@@ -5,7 +5,6 @@ use openapi_activityinfo::models::{
 };
 use anyhow::Result;
 use async_trait::async_trait;
-use std::collections::HashMap;
 
 /// HTTP surface required by [`crate::ExternalCalculationRunner`] against ActivityInfo.
 ///
@@ -24,7 +23,7 @@ pub trait ActivityInfoTransport: Send + Sync {
     async fn query_rows(
         &self,
         request: QueryRowsRequest,
-    ) -> Result<Vec<HashMap<String, serde_json::Value>>>;
+    ) -> Result<Vec<serde_json::Value>>;
 
     /// Apply record field updates in bulk (`POST …/update`).
     async fn update_form_records(&self, dto: UpdateFormRecordsDto) -> Result<()>;

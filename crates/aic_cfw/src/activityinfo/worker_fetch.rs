@@ -6,7 +6,6 @@ use async_trait::async_trait;
 use openapi_activityinfo::models::{
     DatabaseTree, QueryRowsRequest, UpdateFormRecordsDto,
 };
-use std::collections::HashMap;
 use worker::wasm_bindgen::JsValue;
 use worker::{Headers, Method, Request, RequestInit};
 
@@ -100,7 +99,7 @@ impl ActivityInfoTransport for WorkerFetchTransport {
     async fn query_rows(
         &self,
         request: QueryRowsRequest,
-    ) -> Result<Vec<HashMap<String, serde_json::Value>>> {
+    ) -> Result<Vec<serde_json::Value>> {
         let url = format!("{}/query/rows", self.base_path);
         let body = serde_json::to_string(&request)?;
         self.send_json(Method::Post, &url, Some(body)).await

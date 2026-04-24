@@ -38,9 +38,11 @@ async fn main() -> Result<()> {
     let mut api_config = Configuration::default();
     api_config.bearer_access_token =
         Some(std::env::var("API_TOKEN").expect("Missing API_TOKEN env var"));
-    let transport = Arc::new(ReqwestTransport::new(Arc::new(ApiClient::new(
-        Arc::new(api_config),
-    ))));
+    let api_config = Arc::new(api_config);
+    let transport = Arc::new(ReqwestTransport::new(
+        Arc::new(ApiClient::new(api_config.clone())),
+        api_config,
+    ));
 
     for db_id in &db_ids {
         tracing::info!("processing database {}", db_id);

@@ -12,7 +12,6 @@ use crate::formulas::{
 use crate::utils;
 use anyhow::{Context, Result};
 use futures::future::try_join_all;
-use futures::stream::{self, StreamExt, TryStreamExt};
 use itertools::Itertools;
 use openapi_activityinfo::models::{
     DatabaseTree, QueryRowsColumn, QueryRowsFilterSet, QueryRowsRequest, QueryRowsRowSource,
@@ -28,7 +27,7 @@ use std::time::Instant;
 const CALCULATION_FORMULAS_FORM_PREFIX: &str = "0.3.4";
 const USE_QUERY_ROWS_FETCH: bool = true;
 const UPDATE_FORM_RECORDS_BATCH_SIZE: usize = 200;
-const UPDATE_FORM_RECORDS_MAX_CONCURRENCY: usize = 4;
+const UPDATE_FORM_RECORDS_MAX_CONCURRENCY: usize = 2;
 
 /* ---------- Models ---------- */
 
@@ -308,7 +307,8 @@ impl ExternalCalculationRunner {
         // Self-aggregate/lookup formulas (foreign form == current target form) evaluate against the
         // same fetched row set; ensure columns discovered as "foreign" for this form are included.
         for plan in &plans {
-            if let Some(self_foreign_columns) = plan.foreign_required_columns.get(form.id.as_str()) {
+            if let Some(self_foreign_columns) = plan.foreign_required_columns.get(form.id.as_str())
+            {
                 target_required_columns.extend(self_foreign_columns.iter().cloned());
             }
         }
@@ -343,26 +343,13 @@ impl ExternalCalculationRunner {
                     formula_record: plan.formula_record,
                     repeat_idx,
                 };
-                let self_arc = records.clone();
-                let foreign_records = plan
-                    .foreign_required_columns
-                    .keys()
-                    .chain(plan.foreign_forms_requiring_rows.iter())
-                    .filter_map(|id| {
-                        if *id == form.id {
-                            Some((id.clone(), self_arc.clone()))
-                        } else {
-                            foreign_cache.get(id).map(|v| (id.clone(), v.clone()))
-                        }
-                    })
-                    .collect::<HashMap<_, _>>();
                 let eval_start = Instant::now();
                 let updates = self.build_updates(
                     &exec_ctx,
                     &records,
                     plan.filter.as_ref(),
                     plan.formula.as_ref(),
-                    &foreign_records,
+                    &foreign_cache,
                     &plan.form_ref_to_id,
                     &lookup_memo,
                     &aggregate_memo,
@@ -374,6 +361,9 @@ impl ExternalCalculationRunner {
                 self.apply_updates(&exec_ctx, updates).await?;
                 update_us += update_start.elapsed().as_micros();
             }
+            let lookup_memo_entries = lookup_memo.borrow().len();
+            let aggregate_memo_entries = aggregate_memo.borrow().len();
+            let aggregate_prefilter_index_entries = aggregate_prefilter_index_memo.borrow().len();
             tracing::debug!(
                 "repeat {}/{} for {}: records={}, formulas={}, updates={}, fetch_us={}, eval_us={}, update_us={}, total_us={}, lookup_memo_entries={}, aggregate_memo_entries={}, aggregate_prefilter_index_entries={}, query_rows_calls={}, fallback_get_form_calls={}",
                 repeat_idx + 1,
@@ -386,12 +376,16 @@ impl ExternalCalculationRunner {
                 eval_us,
                 update_us,
                 repeat_start.elapsed().as_micros(),
-                lookup_memo.borrow().len(),
-                aggregate_memo.borrow().len(),
-                aggregate_prefilter_index_memo.borrow().len(),
+                lookup_memo_entries,
+                aggregate_memo_entries,
+                aggregate_prefilter_index_entries,
                 fetch_counters.query_rows_calls,
                 fetch_counters.fallback_get_form_calls
             );
+            // Release large memo payloads before the end of the repeat scope to reduce destructor work.
+            lookup_memo.borrow_mut().clear();
+            aggregate_memo.borrow_mut().clear();
+            aggregate_prefilter_index_memo.borrow_mut().clear();
 
             if repeat_updates_count == 0 && repeat_idx + 1 < max_repeat {
                 tracing::info!(
@@ -412,10 +406,10 @@ impl ExternalCalculationRunner {
     fn build_updates(
         &self,
         exec_ctx: &FormulaExecutionContext,
-        records: &Arc<Vec<serde_json::Value>>,
+        records: &Vec<serde_json::Value>,
         filter: &CompiledExpression,
         formula: &CompiledExpression,
-        foreign_records: &HashMap<String, Arc<Vec<serde_json::Value>>>,
+        foreign_records: &HashMap<String, Vec<serde_json::Value>>,
         form_ref_to_id: &HashMap<String, String>,
         lookup_memo: &RefCell<HashMap<String, Value>>,
         aggregate_memo: &RefCell<HashMap<String, Value>>,
@@ -431,6 +425,8 @@ impl ExternalCalculationRunner {
                 record_json,
                 None,
                 Some(foreign_records),
+                Some(exec_ctx.form_id),
+                Some(records),
                 Some(form_ref_to_id),
                 Some(lookup_memo),
                 Some(aggregate_memo),
@@ -442,8 +438,10 @@ impl ExternalCalculationRunner {
             }
 
             let result_json = value_to_json(&evaluate_compiled(formula, &resolver)?);
+            let null_json = serde_json::Value::Null;
+            let current_value = record_json.get(&target).unwrap_or(&null_json);
 
-            if record_json.get(&target) == Some(&result_json) {
+            if current_value == &result_json {
                 continue;
             }
 
@@ -595,7 +593,7 @@ impl ExternalCalculationRunner {
         plans: &[FormulaExecutionPlan<'_>],
         foreign_filter_sets: &HashMap<String, Vec<QueryRowsFilterSet>>,
         counters: &mut FetchCounters,
-    ) -> Result<HashMap<String, Arc<Vec<serde_json::Value>>>> {
+    ) -> Result<HashMap<String, Vec<serde_json::Value>>> {
         if form_ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -622,7 +620,7 @@ impl ExternalCalculationRunner {
                         build_query_rows_request(form_id.as_str(), &required_columns, filter_sets);
                     let try_query = async {
                         let rows = transport.query_rows(request).await?;
-                        convert_query_rows(rows, &required_columns)
+                        convert_query_rows(rows)
                     };
                     let (data, used_qr, fallback) = match try_query.await {
                         Ok(v) => (v, true, false),
@@ -639,10 +637,10 @@ impl ExternalCalculationRunner {
                             )
                         }
                     };
-                    Ok((form_id, Arc::new(data), used_qr, fallback))
+                    Ok((form_id, data, used_qr, fallback))
                 } else {
                     let full = transport.get_form_records(form_id.as_str()).await;
-                    full.map(|records| (form_id, Arc::new(records), false, false))
+                    full.map(|records| (form_id, records, false, false))
                 }
             }
         });
@@ -670,15 +668,15 @@ impl ExternalCalculationRunner {
         form_id: &str,
         required_columns: &HashSet<String>,
         counters: &mut FetchCounters,
-    ) -> Result<Arc<Vec<serde_json::Value>>> {
+    ) -> Result<Vec<serde_json::Value>> {
         if USE_QUERY_ROWS_FETCH {
             let request = build_query_rows_request(form_id, required_columns, None);
             let queried = self.transport.query_rows(request).await;
             match queried {
                 Ok(rows) => {
                     counters.query_rows_calls += 1;
-                    match convert_query_rows(rows, required_columns) {
-                        Ok(converted) => return Ok(Arc::new(converted)),
+                    match convert_query_rows(rows) {
+                        Ok(converted) => return Ok(converted),
                         Err(err) => {
                             counters.fallback_get_form_calls += 1;
                             tracing::warn!(
@@ -705,7 +703,7 @@ impl ExternalCalculationRunner {
             .get_form_records(form_id)
             .await
             .with_context(|| format!("could not retrieve form records for {}", form_id))?;
-        Ok(Arc::new(records))
+        Ok(records)
     }
 
     /// Resolves a form reference to an id: accepts a raw id, or a unique label prefix in the tree.
@@ -971,7 +969,9 @@ impl ExternalCalculationRunner {
     /// Merge is allowed only when every group constrains the same set of columns. In that case,
     /// unioning per-column values yields a superset filter (no underfetch) while reducing overfetch
     /// versus loading the full form.
-    fn merge_filter_set_groups(groups: &[Vec<QueryRowsFilterSet>]) -> Option<Vec<QueryRowsFilterSet>> {
+    fn merge_filter_set_groups(
+        groups: &[Vec<QueryRowsFilterSet>],
+    ) -> Option<Vec<QueryRowsFilterSet>> {
         let first = groups.first()?;
 
         fn normalized_columns(group: &[QueryRowsFilterSet]) -> Option<Vec<String>> {
@@ -1074,7 +1074,7 @@ impl ExternalCalculationRunner {
     async fn apply_updates(
         &self,
         exec_ctx: &FormulaExecutionContext<'_>,
-        updates: Vec<RecordUpdateDto>,
+        mut updates: Vec<RecordUpdateDto>,
     ) -> Result<()> {
         let updates_count = updates.len();
         if updates_count == 0 {
@@ -1090,36 +1090,23 @@ impl ExternalCalculationRunner {
             exec_ctx.formula_record.repeat
         );
 
-        let update_batches = updates
-            .into_iter()
-            .chunks(UPDATE_FORM_RECORDS_BATCH_SIZE)
-            .into_iter()
-            .map(|batch| batch.collect::<Vec<_>>())
-            .collect::<Vec<_>>();
-
+        let batch_count = updates_count.div_ceil(UPDATE_FORM_RECORDS_BATCH_SIZE);
         tracing::debug!(
             "sending {} update_form_records batch(es) with batch_size={} and max_concurrency={}",
-            update_batches.len(),
+            batch_count,
             UPDATE_FORM_RECORDS_BATCH_SIZE,
             UPDATE_FORM_RECORDS_MAX_CONCURRENCY
         );
-
-        stream::iter(update_batches.into_iter().enumerate())
-            .map(|(batch_idx, batch)| {
-                let transport = self.transport.clone();
-                async move {
-                    transport
-                        .update_form_records(UpdateFormRecordsDto { changes: batch })
-                        .await
-                        .with_context(|| {
-                            format!("failed update_form_records batch {}", batch_idx + 1)
-                        })
-                }
-            })
-            .buffer_unordered(UPDATE_FORM_RECORDS_MAX_CONCURRENCY)
-            .try_collect::<Vec<_>>()
-            .await
-            .context("failed to update form records")?;
+        for batch_idx in 0..batch_count {
+            let split_at = updates
+                .len()
+                .saturating_sub(UPDATE_FORM_RECORDS_BATCH_SIZE);
+            let batch = updates.split_off(split_at);
+            self.transport
+                .update_form_records(UpdateFormRecordsDto { changes: batch })
+                .await
+                .with_context(|| format!("failed update_form_records batch {}", batch_idx + 1))?;
+        }
 
         tracing::info!(
             "updated {} form records in form {} (formula {}, repeat {}/{})",
@@ -1159,27 +1146,16 @@ fn build_query_rows_request(
 }
 
 /// Converts query-rows maps into the same JSON object shape used by full form fetches (`@id` + columns).
-fn convert_query_rows(
-    rows: Vec<HashMap<String, serde_json::Value>>,
-    required_columns: &HashSet<String>,
-) -> Result<Vec<serde_json::Value>> {
-    let mut converted = Vec::with_capacity(rows.len());
-    for row in rows {
-        let mut map = serde_json::Map::new();
-        let id = row
-            .get("@id")
-            .cloned()
-            .context("query_rows row missing @id column")?;
-        map.insert("@id".to_string(), id);
-        for key in required_columns {
-            map.insert(
-                key.clone(),
-                row.get(key).cloned().unwrap_or(serde_json::Value::Null),
-            );
+fn convert_query_rows(rows: Vec<serde_json::Value>) -> Result<Vec<serde_json::Value>> {
+    for row in &rows {
+        let obj = row
+            .as_object()
+            .context("query_rows returned a non-object row")?;
+        if !obj.contains_key("@id") {
+            anyhow::bail!("query_rows row missing @id column");
         }
-        converted.push(serde_json::Value::Object(map));
     }
-    Ok(converted)
+    Ok(rows)
 }
 
 /// Maps a formula [`Value`](Value) to a string suitable for a query-rows filter.

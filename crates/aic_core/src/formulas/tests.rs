@@ -18,7 +18,7 @@ fn eval_with_foreign_data(
     formula: &str,
     current: serde_json::Value,
     origin: serde_json::Value,
-    foreign: HashMap<String, Arc<Vec<serde_json::Value>>>,
+    foreign: HashMap<String, Vec<serde_json::Value>>,
 ) -> Value {
     let compiled = compile_formula(formula).expect("formula should compile");
     let resolver = JsonResolver::new_with_foreign(&current, Some(&origin), Some(&foreign));
@@ -29,7 +29,7 @@ fn eval_with_foreign_data_and_form_refs(
     formula: &str,
     current: serde_json::Value,
     origin: serde_json::Value,
-    foreign: HashMap<String, Arc<Vec<serde_json::Value>>>,
+    foreign: HashMap<String, Vec<serde_json::Value>>,
     form_ref_to_id: HashMap<String, String>,
 ) -> Value {
     let compiled = compile_formula(formula).expect("formula should compile");
@@ -155,10 +155,10 @@ fn json_resolver_lookup_scans_foreign_records() {
     let mut foreign = HashMap::new();
     foreign.insert(
         "FORM1".to_string(),
-        Arc::new(vec![
+        vec![
             json!({"DISAG_ADMIN2.REFCODE": "FR1.2", "AMOUNT_TGI": 10}),
             json!({"DISAG_ADMIN2.REFCODE": "FR1.3", "AMOUNT_TGI": 42}),
-        ]),
+        ],
     );
     let result = eval_with_foreign_data(
         "LOOKUP(\"FORM1\", DISAG_ADMIN2.REFCODE == @DISAG_ADMIN2.REFCODE, AMOUNT_TGI * 2)",
@@ -174,10 +174,10 @@ fn json_resolver_lookup_allows_unquoted_form_id() {
     let mut foreign = HashMap::new();
     foreign.insert(
         "FORM1".to_string(),
-        Arc::new(vec![
+        vec![
             json!({"DISAG_ADMIN2.REFCODE": "FR1.2", "AMOUNT_TGI": 10}),
             json!({"DISAG_ADMIN2.REFCODE": "FR1.3", "AMOUNT_TGI": 42}),
-        ]),
+        ],
     );
     let result = eval_with_foreign_data(
         "LOOKUP(FORM1, DISAG_ADMIN2.REFCODE == @DISAG_ADMIN2.REFCODE, AMOUNT_TGI * 2)",
@@ -193,11 +193,11 @@ fn json_resolver_aggregate_scans_foreign_records() {
     let mut foreign = HashMap::new();
     foreign.insert(
         "FORM2".to_string(),
-        Arc::new(vec![
+        vec![
             json!({"DISAG_ADMIN2.REFCODE": "FR1.3", "AMOUNT_TGI": 10}),
             json!({"DISAG_ADMIN2.REFCODE": "FR1.3", "AMOUNT_TGI": 5}),
             json!({"DISAG_ADMIN2.REFCODE": "FR1.2", "AMOUNT_TGI": 50}),
-        ]),
+        ],
     );
     let result = eval_with_foreign_data(
         "AGGREGATE(\"SUM\", \"FORM2\", DISAG_ADMIN2.REFCODE == @DISAG_ADMIN2.REFCODE, AMOUNT_TGI * 2)",
@@ -213,11 +213,11 @@ fn json_resolver_aggregate_allows_unquoted_function_and_form_id() {
     let mut foreign = HashMap::new();
     foreign.insert(
         "FORM2".to_string(),
-        Arc::new(vec![
+        vec![
             json!({"DISAG_ADMIN2.REFCODE": "FR1.3", "AMOUNT_TGI": 10}),
             json!({"DISAG_ADMIN2.REFCODE": "FR1.3", "AMOUNT_TGI": 5}),
             json!({"DISAG_ADMIN2.REFCODE": "FR1.2", "AMOUNT_TGI": 50}),
-        ]),
+        ],
     );
     let result = eval_with_foreign_data(
         "AGGREGATE(SUM, FORM2, DISAG_ADMIN2.REFCODE == @DISAG_ADMIN2.REFCODE, AMOUNT_TGI * 2)",
@@ -233,10 +233,10 @@ fn json_resolver_supports_form_ref_aliases() {
     let mut foreign = HashMap::new();
     foreign.insert(
         "FORM1-ID".to_string(),
-        Arc::new(vec![
+        vec![
             json!({"DISAG_ADMIN2.REFCODE": "FR1.2", "AMOUNT_TGI": 10}),
             json!({"DISAG_ADMIN2.REFCODE": "FR1.3", "AMOUNT_TGI": 42}),
-        ]),
+        ],
     );
     let mut form_ref_to_id = HashMap::new();
     form_ref_to_id.insert("FORM1-PREFIX".to_string(), "FORM1-ID".to_string());
@@ -255,7 +255,7 @@ fn json_resolver_lookup_allows_blank_criteria() {
     let mut foreign = HashMap::new();
     foreign.insert(
         "FORM1".to_string(),
-        Arc::new(vec![json!({"AMOUNT_TGI": 10}), json!({"AMOUNT_TGI": 42})]),
+        vec![json!({"AMOUNT_TGI": 10}), json!({"AMOUNT_TGI": 42})],
     );
     let result = eval_with_foreign_data(
         "LOOKUP(\"FORM1\", \"\", AMOUNT_TGI * 2)",
@@ -271,11 +271,11 @@ fn json_resolver_aggregate_allows_blank_criteria() {
     let mut foreign = HashMap::new();
     foreign.insert(
         "FORM2".to_string(),
-        Arc::new(vec![
+        vec![
             json!({"AMOUNT_TGI": 10}),
             json!({"AMOUNT_TGI": 5}),
             json!({"AMOUNT_TGI": 50}),
-        ]),
+        ],
     );
     let result = eval_with_foreign_data(
         "AGGREGATE(\"SUM\", \"FORM2\", \"\", AMOUNT_TGI * 2)",
@@ -291,7 +291,7 @@ fn aggregate_sum_returns_blank_when_no_matching_records() {
     let mut foreign = HashMap::new();
     foreign.insert(
         "FORM2".to_string(),
-        Arc::new(vec![json!({"KEY": "A", "AMOUNT_TGI": 10})]),
+        vec![json!({"KEY": "A", "AMOUNT_TGI": 10})],
     );
     let result = eval_with_foreign_data(
         "AGGREGATE(SUM, FORM2, KEY == \"NO_MATCH\", AMOUNT_TGI)",
@@ -307,10 +307,10 @@ fn aggregate_sum_returns_blank_when_all_values_blank() {
     let mut foreign = HashMap::new();
     foreign.insert(
         "FORM2".to_string(),
-        Arc::new(vec![
+        vec![
             json!({"KEY": "A", "AMOUNT_TGI": null}),
             json!({"KEY": "A", "AMOUNT_TGI": ""}),
-        ]),
+        ],
     );
     let result = eval_with_foreign_data(
         "AGGREGATE(SUM, FORM2, KEY == \"A\", AMOUNT_TGI)",
@@ -326,11 +326,11 @@ fn aggregate_sum_ignores_blank_values_when_non_blank_exists() {
     let mut foreign = HashMap::new();
     foreign.insert(
         "FORM2".to_string(),
-        Arc::new(vec![
+        vec![
             json!({"KEY": "A", "AMOUNT_TGI": null}),
             json!({"KEY": "A", "AMOUNT_TGI": ""}),
             json!({"KEY": "A", "AMOUNT_TGI": 3}),
-        ]),
+        ],
     );
     let result = eval_with_foreign_data(
         "AGGREGATE(SUM, FORM2, KEY == \"A\", AMOUNT_TGI)",
