@@ -1,4 +1,4 @@
-//! [`FormulaResolver`] bridges compiled formulas to your data model; [`JsonResolver`] implements it
+//! [`FormulaResolver`] bridges compiled formulas to our data model; [`JsonResolver`] implements it
 //! for `serde_json::Value` rows (current record, optional origin, foreign forms, memos).
 
 use std::cell::RefCell;
@@ -11,7 +11,7 @@ use crate::formulas::error::FormulaError;
 use crate::formulas::evaluator::evaluate_node;
 use crate::formulas::parser::Value;
 
-const USE_AGGREGATE_PREFILTER_INDEX: bool = false;
+const USE_AGGREGATE_PREFILTER_INDEX: bool = true;
 const AGGREGATE_PREFILTER_MIN_ROWS: usize = 2000;
 
 /// Supplies field values and cross-form semantics while a formula is evaluated.
@@ -53,6 +53,7 @@ pub struct JsonResolver<'a> {
     aggregate_memo: Option<&'a RefCell<HashMap<String, Value>>>,
     aggregate_prefilter_index_memo:
         Option<&'a RefCell<HashMap<String, HashMap<String, Vec<usize>>>>>,
+    aggregate_prefilter_plan_memo: Option<&'a RefCell<HashMap<usize, PrefilterPlan>>>,
 }
 
 impl<'a> JsonResolver<'a> {
@@ -87,11 +88,12 @@ impl<'a> JsonResolver<'a> {
             None,
             None,
             None,
+            None,
         )
     }
 
     /// Full constructor used by the external-calculation runner: optional memos deduplicate nested lookups/aggregates.
-    pub fn new_with_context_and_memo(
+    pub(crate) fn new_with_context_and_memo(
         current: &'a JsonValue,
         origin: Option<&'a JsonValue>,
         foreign_by_form_id: Option<&'a HashMap<String, Vec<JsonValue>>>,
@@ -103,6 +105,7 @@ impl<'a> JsonResolver<'a> {
         aggregate_prefilter_index_memo: Option<
             &'a RefCell<HashMap<String, HashMap<String, Vec<usize>>>>,
         >,
+        aggregate_prefilter_plan_memo: Option<&'a RefCell<HashMap<usize, PrefilterPlan>>>,
     ) -> Self {
         Self {
             current,
@@ -114,11 +117,15 @@ impl<'a> JsonResolver<'a> {
             lookup_memo,
             aggregate_memo,
             aggregate_prefilter_index_memo,
+            aggregate_prefilter_plan_memo,
         }
     }
 
     fn records_for_form(&self, resolved_form_id: &str) -> Option<&Vec<JsonValue>> {
-        if self.current_form_id.is_some_and(|id| id == resolved_form_id) {
+        if self
+            .current_form_id
+            .is_some_and(|id| id == resolved_form_id)
+        {
             return self.current_form_records;
         }
         self.foreign_by_form_id
@@ -131,46 +138,37 @@ impl JsonResolver<'_> {
         &self,
         resolved_form_id: &str,
         records: &Vec<JsonValue>,
-        conditions: &[PrefilterCondition],
+        prefilter_plan: &PrefilterPlan,
     ) -> Option<Vec<usize>> {
-        if conditions.is_empty() || records.len() < AGGREGATE_PREFILTER_MIN_ROWS {
+        if prefilter_plan.conditions.is_empty() || records.len() < AGGREGATE_PREFILTER_MIN_ROWS {
             return None;
         }
         let index_memo = self.aggregate_prefilter_index_memo?;
-        let prefilter_signature = conditions
-            .iter()
-            .map(PrefilterCondition::signature)
-            .collect::<Vec<_>>()
-            .join("|");
-        let prefilter_index_key = format!("prefilter|{}|{}", resolved_form_id, prefilter_signature);
-        let target_key = prefilter_conditions_key_for_origin(self, conditions);
-        let needs_build = {
+        let prefilter_index_key = format!(
+            "prefilter|{}|{}",
+            resolved_form_id, prefilter_plan.signature
+        );
+        let target_key = prefilter_conditions_key_for_origin(self, &prefilter_plan.conditions);
+        let has_index = {
             let memo = index_memo.borrow();
-            !memo.contains_key(&prefilter_index_key)
+            memo.get(&prefilter_index_key).is_some()
         };
-        if needs_build {
+        if !has_index {
             let mut built = HashMap::<String, Vec<usize>>::new();
             for (idx, record) in records.iter().enumerate() {
-                let scoped = JsonResolver::new_with_context_and_memo(
-                    record,
-                    Some(self.origin),
-                    self.foreign_by_form_id,
-                    self.current_form_id,
-                    self.current_form_records,
-                    self.form_ref_to_id,
-                    self.lookup_memo,
-                    self.aggregate_memo,
-                    self.aggregate_prefilter_index_memo,
-                );
-                let key = prefilter_conditions_key_for_record(&scoped, conditions);
+                let key = prefilter_conditions_key_for_record(record, &prefilter_plan.conditions);
                 built.entry(key).or_default().push(idx);
             }
-            index_memo.borrow_mut().insert(prefilter_index_key.clone(), built);
+            index_memo
+                .borrow_mut()
+                .insert(prefilter_index_key.clone(), built);
         }
         let memo = index_memo.borrow();
-        memo.get(&prefilter_index_key)
-            .and_then(|index| index.get(&target_key))
-            .cloned()
+        memo.get(&prefilter_index_key).map(|index| {
+            // Important: a prefilter key miss means there are definitively no candidate rows,
+            // so return an empty candidate set instead of falling back to full-table scan.
+            index.get(&target_key).cloned().unwrap_or_default()
+        })
     }
 }
 
@@ -244,6 +242,7 @@ impl FormulaResolver for JsonResolver<'_> {
                 self.lookup_memo,
                 self.aggregate_memo,
                 self.aggregate_prefilter_index_memo,
+                self.aggregate_prefilter_plan_memo,
             );
             if !criteria_is_blank {
                 let criteria_value = evaluate_node(criteria, &scoped)?;
@@ -292,16 +291,15 @@ impl FormulaResolver for JsonResolver<'_> {
         };
 
         let function = function.to_ascii_uppercase();
-        let memo_key =
-            aggregate_memo_key(self, &function, resolved_form_id, criteria, expression);
+        let memo_key = aggregate_memo_key(self, &function, resolved_form_id, criteria, expression);
         if let (Some(key), Some(memo)) = (&memo_key, self.aggregate_memo) {
             if let Some(hit) = memo.borrow().get(key) {
                 return Ok(hit.clone());
             }
         }
-        let prefilter_conditions = collect_prefilter_conditions(criteria);
+        let prefilter_plan = self.collect_prefilter_plan_cached(criteria);
         let prefilter_candidates = if USE_AGGREGATE_PREFILTER_INDEX {
-            self.prefilter_candidate_indices(resolved_form_id, records, &prefilter_conditions)
+            self.prefilter_candidate_indices(resolved_form_id, records, &prefilter_plan)
         } else {
             None
         };
@@ -309,13 +307,17 @@ impl FormulaResolver for JsonResolver<'_> {
         let mut scanned_count = 0usize;
         let mut criteria_match_count = 0usize;
         let mut expression_non_blank_count = 0usize;
-        let mut values = Vec::new();
-        let iter: Box<dyn Iterator<Item = &JsonValue>> = if let Some(indices) = prefilter_candidates.as_ref()
-        {
-            Box::new(indices.iter().filter_map(|idx| records.get(*idx)))
-        } else {
-            Box::new(records.iter())
-        };
+        let mut expression_value_count = 0usize;
+        let mut numeric_value_count = 0usize;
+        let mut numeric_sum = 0.0f64;
+        let mut numeric_min = f64::INFINITY;
+        let mut numeric_max = f64::NEG_INFINITY;
+        let iter: Box<dyn Iterator<Item = &JsonValue>> =
+            if let Some(indices) = prefilter_candidates.as_ref() {
+                Box::new(indices.iter().filter_map(|idx| records.get(*idx)))
+            } else {
+                Box::new(records.iter())
+            };
         for record in iter {
             scanned_count += 1;
             let scoped = JsonResolver::new_with_context_and_memo(
@@ -328,6 +330,7 @@ impl FormulaResolver for JsonResolver<'_> {
                 self.lookup_memo,
                 self.aggregate_memo,
                 self.aggregate_prefilter_index_memo,
+                self.aggregate_prefilter_plan_memo,
             );
             if !criteria_is_blank {
                 let criteria_value = evaluate_node(criteria, &scoped)?;
@@ -337,36 +340,27 @@ impl FormulaResolver for JsonResolver<'_> {
             }
             criteria_match_count += 1;
             let expression_value = evaluate_node(expression, &scoped)?;
-            if form_id == "3.1A" && criteria_match_count <= 5 {
-                tracing::debug!(
-                    "aggregate match sample [{}]: IND.CCODE={:?}, DISAG_ADMIN2={:?}, DISAG_ADMIN2.REFCODE={:?}, DISAG_AGE_SEX={:?}, DISAG_AGE_SEX.REFCODE={:?}, DISAG_POPTYPE={:?}, DISAG_POPTYPE.REFCODE={:?}, DISAG_DISAB={:?}, DISAG_DISAB.REFCODE={:?}, AMOUNT_TGI={:?}, expr_value={:?}",
-                    criteria_match_count,
-                    record.get("IND.CCODE"),
-                    record.get("DISAG_ADMIN2"),
-                    record.get("DISAG_ADMIN2.REFCODE"),
-                    record.get("DISAG_AGE_SEX"),
-                    record.get("DISAG_AGE_SEX.REFCODE"),
-                    record.get("DISAG_POPTYPE"),
-                    record.get("DISAG_POPTYPE.REFCODE"),
-                    record.get("DISAG_DISAB"),
-                    record.get("DISAG_DISAB.REFCODE"),
-                    record.get("AMOUNT_TGI"),
-                    expression_value
-                );
-            }
+            expression_value_count += 1;
             if !matches!(expression_value, Value::Null)
                 && !matches!(expression_value, Value::String(ref s) if s.trim().is_empty())
             {
                 expression_non_blank_count += 1;
             }
-            values.push(expression_value);
+            if let Some(v) = non_blank_number(&expression_value) {
+                numeric_value_count += 1;
+                numeric_sum += v;
+                numeric_min = numeric_min.min(v);
+                numeric_max = numeric_max.max(v);
+            }
         }
 
-        if values.is_empty() {
-            tracing::debug!(
-                "aggregate: no matching records function={}, form_id={}",
+        if criteria_match_count == 0 {
+            tracing::trace!(
+                "aggregate: no matching records function={}, form_ref={}, resolved_form_id={}, scanned={}",
                 function,
-                form_id
+                form_id,
+                resolved_form_id,
+                scanned_count
             );
             if let (Some(key), Some(memo)) = (&memo_key, self.aggregate_memo) {
                 memo.borrow_mut().insert(key.clone(), Value::Null);
@@ -374,45 +368,34 @@ impl FormulaResolver for JsonResolver<'_> {
             return Ok(Value::Null);
         }
 
-        let numeric_values = values
-            .iter()
-            .filter_map(non_blank_number)
-            .collect::<Vec<f64>>();
-
         let result = match function.as_str() {
             "SUM" => {
-                if numeric_values.is_empty() {
+                if numeric_value_count == 0 {
                     Value::Null
                 } else {
-                    Value::Number(numeric_values.iter().sum())
+                    Value::Number(numeric_sum)
                 }
             }
-            "COUNT" => Value::Number(values.len() as f64),
+            "COUNT" => Value::Number(expression_value_count as f64),
             "MIN" => {
-                if numeric_values.is_empty() {
+                if numeric_value_count == 0 {
                     Value::Null
                 } else {
-                    let min = numeric_values.iter().copied().fold(f64::INFINITY, f64::min);
-                    Value::Number(min)
+                    Value::Number(numeric_min)
                 }
             }
             "MAX" => {
-                if numeric_values.is_empty() {
+                if numeric_value_count == 0 {
                     Value::Null
                 } else {
-                    let max = numeric_values
-                        .iter()
-                        .copied()
-                        .fold(f64::NEG_INFINITY, f64::max);
-                    Value::Number(max)
+                    Value::Number(numeric_max)
                 }
             }
             "AVG" => {
-                if numeric_values.is_empty() {
+                if numeric_value_count == 0 {
                     Value::Null
                 } else {
-                    let sum: f64 = numeric_values.iter().sum();
-                    Value::Number(sum / numeric_values.len() as f64)
+                    Value::Number(numeric_sum / numeric_value_count as f64)
                 }
             }
             _ => {
@@ -422,22 +405,37 @@ impl FormulaResolver for JsonResolver<'_> {
                 )));
             }
         };
-        tracing::debug!(
+        tracing::trace!(
             "aggregate debug: function={}, form_ref={}, resolved_form_id={}, scanned={}, criteria_matches={}, expr_values={}, expr_non_blank={}, numeric_values={}, result={:?}",
             function,
             form_id,
             resolved_form_id,
             scanned_count,
             criteria_match_count,
-            values.len(),
+            expression_value_count,
             expression_non_blank_count,
-            numeric_values.len(),
+            numeric_value_count,
             result
         );
         if let (Some(key), Some(memo)) = (&memo_key, self.aggregate_memo) {
             memo.borrow_mut().insert(key.clone(), result.clone());
         }
         Ok(result)
+    }
+}
+
+impl JsonResolver<'_> {
+    fn collect_prefilter_plan_cached(&self, criteria: &CompiledExpr) -> PrefilterPlan {
+        let criteria_key = (criteria as *const CompiledExpr) as usize;
+        if let Some(memo) = self.aggregate_prefilter_plan_memo {
+            if let Some(hit) = memo.borrow().get(&criteria_key) {
+                return hit.clone();
+            }
+            let built = PrefilterPlan::from_criteria(criteria);
+            memo.borrow_mut().insert(criteria_key, built.clone());
+            return built;
+        }
+        PrefilterPlan::from_criteria(criteria)
     }
 }
 
@@ -522,23 +520,48 @@ fn contains_originating_ref(expr: &CompiledExpr) -> bool {
 
 #[derive(Clone)]
 enum PrefilterRhs {
-    OriginPath(Vec<String>),
+    OriginPath {
+        segments: Vec<String>,
+        dotted: String,
+    },
     Literal(Value),
 }
 
 #[derive(Clone)]
-struct PrefilterCondition {
+pub(crate) struct PrefilterCondition {
     foreign_path: Vec<String>,
+    foreign_dotted: String,
     rhs: PrefilterRhs,
 }
 
 impl PrefilterCondition {
     fn signature(&self) -> String {
         let rhs = match &self.rhs {
-            PrefilterRhs::OriginPath(path) => format!("@{}", path.join(".")),
+            PrefilterRhs::OriginPath { dotted, .. } => format!("@{}", dotted),
             PrefilterRhs::Literal(value) => format!("{:?}", value),
         };
-        format!("{}=={}", self.foreign_path.join("."), rhs)
+        format!("{}=={}", self.foreign_dotted, rhs)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct PrefilterPlan {
+    signature: String,
+    conditions: Vec<PrefilterCondition>,
+}
+
+impl PrefilterPlan {
+    fn from_criteria(criteria: &CompiledExpr) -> Self {
+        let conditions = collect_prefilter_conditions(criteria);
+        let signature = conditions
+            .iter()
+            .map(PrefilterCondition::signature)
+            .collect::<Vec<_>>()
+            .join("|");
+        Self {
+            signature,
+            conditions,
+        }
     }
 }
 
@@ -548,14 +571,20 @@ fn collect_prefilter_conditions(criteria: &CompiledExpr) -> Vec<PrefilterConditi
             CompiledExpr::Variable(path) if !path.originating => path.segments.to_vec(),
             _ => return None,
         };
+        let foreign_dotted = foreign_path.join(".");
         let rhs = match right {
-            CompiledExpr::Variable(path) if path.originating => {
-                PrefilterRhs::OriginPath(path.segments.to_vec())
-            }
+            CompiledExpr::Variable(path) if path.originating => PrefilterRhs::OriginPath {
+                segments: path.segments.to_vec(),
+                dotted: path.segments.join("."),
+            },
             CompiledExpr::Literal(value) => PrefilterRhs::Literal(value.clone()),
             _ => return None,
         };
-        Some(PrefilterCondition { foreign_path, rhs })
+        Some(PrefilterCondition {
+            foreign_path,
+            foreign_dotted,
+            rhs,
+        })
     }
 
     fn walk(expr: &CompiledExpr, out: &mut Vec<PrefilterCondition>) {
@@ -586,25 +615,56 @@ fn prefilter_conditions_key_for_origin(
     resolver: &JsonResolver<'_>,
     conditions: &[PrefilterCondition],
 ) -> String {
-    conditions
-        .iter()
-        .map(|cond| match &cond.rhs {
-            PrefilterRhs::OriginPath(path) => value_match_key(&resolver.resolve(path, true)),
+    let mut key = String::new();
+    for (idx, cond) in conditions.iter().enumerate() {
+        if idx > 0 {
+            key.push('|');
+        }
+        let part = match &cond.rhs {
+            PrefilterRhs::OriginPath { segments, dotted } => {
+                value_match_key(&resolve_from_json(resolver.origin, dotted, segments))
+            }
             PrefilterRhs::Literal(value) => value_match_key(value),
-        })
-        .collect::<Vec<_>>()
-        .join("|")
+        };
+        key.push_str(&part);
+    }
+    key
 }
 
 fn prefilter_conditions_key_for_record(
-    resolver: &JsonResolver<'_>,
+    record: &JsonValue,
     conditions: &[PrefilterCondition],
 ) -> String {
-    conditions
-        .iter()
-        .map(|cond| value_match_key(&resolver.resolve(&cond.foreign_path, false)))
-        .collect::<Vec<_>>()
-        .join("|")
+    let mut key = String::new();
+    for (idx, cond) in conditions.iter().enumerate() {
+        if idx > 0 {
+            key.push('|');
+        }
+        let part = value_match_key(&resolve_from_json(
+            record,
+            cond.foreign_dotted.as_str(),
+            &cond.foreign_path,
+        ));
+        key.push_str(&part);
+    }
+    key
+}
+
+fn resolve_from_json(source: &JsonValue, dotted: &str, path: &[String]) -> Value {
+    if let Some(value) = source.get(dotted) {
+        return json_to_value(value);
+    }
+    let mut cursor = source;
+    for segment in path {
+        match cursor {
+            JsonValue::Object(map) => match map.get(segment) {
+                Some(next) => cursor = next,
+                None => return Value::Null,
+            },
+            _ => return Value::Null,
+        }
+    }
+    json_to_value(cursor)
 }
 
 fn value_match_key(value: &Value) -> String {

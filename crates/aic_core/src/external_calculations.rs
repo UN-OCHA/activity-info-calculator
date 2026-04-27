@@ -300,25 +300,30 @@ impl ExternalCalculationRunner {
             )
             .await
             .context("failed to preload foreign form records for formula evaluation")?;
-        let mut target_required_columns = plans
-            .iter()
-            .flat_map(|plan| plan.target_required_columns.iter().cloned())
-            .collect::<HashSet<_>>();
-        // Self-aggregate/lookup formulas (foreign form == current target form) evaluate against the
-        // same fetched row set; ensure columns discovered as "foreign" for this form are included.
-        for plan in &plans {
-            if let Some(self_foreign_columns) = plan.foreign_required_columns.get(form.id.as_str())
-            {
-                target_required_columns.extend(self_foreign_columns.iter().cloned());
-            }
-        }
         for repeat_idx in 0..max_repeat {
             let repeat_start = Instant::now();
+            let mut repeat_target_required_columns = plans
+                .iter()
+                .filter(|plan| repeat_idx < plan.formula_record.repeat)
+                .flat_map(|plan| plan.target_required_columns.iter().cloned())
+                .collect::<HashSet<_>>();
+            // Self-aggregate/lookup formulas (foreign form == current target form) evaluate against the
+            // same fetched row set; include only columns required by formulas active in this repeat.
+            for plan in plans
+                .iter()
+                .filter(|plan| repeat_idx < plan.formula_record.repeat)
+            {
+                if let Some(self_foreign_columns) =
+                    plan.foreign_required_columns.get(form.id.as_str())
+                {
+                    repeat_target_required_columns.extend(self_foreign_columns.iter().cloned());
+                }
+            }
             let fetch_start = Instant::now();
             let records = self
                 .fetch_form_records(
                     form.id.as_str(),
-                    &target_required_columns,
+                    &repeat_target_required_columns,
                     &mut fetch_counters,
                 )
                 .await
@@ -328,6 +333,8 @@ impl ExternalCalculationRunner {
             let aggregate_memo = RefCell::new(HashMap::<String, Value>::new());
             let aggregate_prefilter_index_memo =
                 RefCell::new(HashMap::<String, HashMap<String, Vec<usize>>>::new());
+            let aggregate_prefilter_conditions_memo =
+                RefCell::new(HashMap::<usize, crate::formulas::PrefilterPlan>::new());
             let mut eval_us = 0_u128;
             let mut update_us = 0_u128;
             let mut formulas_run = 0_usize;
@@ -354,6 +361,7 @@ impl ExternalCalculationRunner {
                     &lookup_memo,
                     &aggregate_memo,
                     &aggregate_prefilter_index_memo,
+                    &aggregate_prefilter_conditions_memo,
                 )?;
                 repeat_updates_count += updates.len();
                 eval_us += eval_start.elapsed().as_micros();
@@ -364,8 +372,10 @@ impl ExternalCalculationRunner {
             let lookup_memo_entries = lookup_memo.borrow().len();
             let aggregate_memo_entries = aggregate_memo.borrow().len();
             let aggregate_prefilter_index_entries = aggregate_prefilter_index_memo.borrow().len();
+            let aggregate_prefilter_conditions_entries =
+                aggregate_prefilter_conditions_memo.borrow().len();
             tracing::debug!(
-                "repeat {}/{} for {}: records={}, formulas={}, updates={}, fetch_us={}, eval_us={}, update_us={}, total_us={}, lookup_memo_entries={}, aggregate_memo_entries={}, aggregate_prefilter_index_entries={}, query_rows_calls={}, fallback_get_form_calls={}",
+                "repeat {}/{} for {}: records={}, formulas={}, updates={}, fetch_us={}, eval_us={}, update_us={}, total_us={}, lookup_memo_entries={}, aggregate_memo_entries={}, aggregate_prefilter_index_entries={}, aggregate_prefilter_conditions_entries={}, query_rows_calls={}, fallback_get_form_calls={}",
                 repeat_idx + 1,
                 max_repeat,
                 form_label,
@@ -379,6 +389,7 @@ impl ExternalCalculationRunner {
                 lookup_memo_entries,
                 aggregate_memo_entries,
                 aggregate_prefilter_index_entries,
+                aggregate_prefilter_conditions_entries,
                 fetch_counters.query_rows_calls,
                 fetch_counters.fallback_get_form_calls
             );
@@ -386,6 +397,7 @@ impl ExternalCalculationRunner {
             lookup_memo.borrow_mut().clear();
             aggregate_memo.borrow_mut().clear();
             aggregate_prefilter_index_memo.borrow_mut().clear();
+            aggregate_prefilter_conditions_memo.borrow_mut().clear();
 
             if repeat_updates_count == 0 && repeat_idx + 1 < max_repeat {
                 tracing::info!(
@@ -414,6 +426,9 @@ impl ExternalCalculationRunner {
         lookup_memo: &RefCell<HashMap<String, Value>>,
         aggregate_memo: &RefCell<HashMap<String, Value>>,
         aggregate_prefilter_index_memo: &RefCell<HashMap<String, HashMap<String, Vec<usize>>>>,
+        aggregate_prefilter_conditions_memo: &RefCell<
+            HashMap<usize, crate::formulas::PrefilterPlan>,
+        >,
     ) -> Result<Vec<RecordUpdateDto>> {
         let mut updates: Vec<RecordUpdateDto> = Vec::new();
 
@@ -431,6 +446,7 @@ impl ExternalCalculationRunner {
                 Some(lookup_memo),
                 Some(aggregate_memo),
                 Some(aggregate_prefilter_index_memo),
+                Some(aggregate_prefilter_conditions_memo),
             );
 
             if !evaluate_compiled(filter, &resolver)?.is_truthy() {

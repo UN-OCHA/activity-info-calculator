@@ -20,6 +20,7 @@ pub use error::FormulaError;
 pub use evaluator::evaluate_compiled;
 pub use parser::{parse_expression, BinaryOp, Expr, UnaryOp, Value};
 pub use resolver::{json_to_value, value_to_json, FormulaResolver, JsonResolver};
+pub(crate) use resolver::PrefilterPlan;
 
 /// Parses `input` and compiles it to a [`CompiledExpression`] (no shared cache).
 pub fn compile_formula(input: &str) -> Result<CompiledExpression, FormulaError> {
