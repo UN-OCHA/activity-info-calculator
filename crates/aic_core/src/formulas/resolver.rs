@@ -1,9 +1,8 @@
 //! [`FormulaResolver`] bridges compiled formulas to our data model; [`JsonResolver`] implements it
 //! for `serde_json::Value` rows (current record, optional origin, foreign forms, memos).
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-
+use ahash::AHashMap;
+use parking_lot::RwLock;
 use serde_json::Value as JsonValue;
 
 use crate::formulas::compiled::CompiledExpr;
@@ -13,6 +12,15 @@ use crate::formulas::parser::Value;
 
 const USE_AGGREGATE_PREFILTER_INDEX: bool = true;
 const AGGREGATE_PREFILTER_MIN_ROWS: usize = 2000;
+
+/// (resolved_form_id, criteria_ptr, expression_ptr)
+pub type LookupKey = (String, usize, usize);
+
+/// (function_name, resolved_form_id, criteria_ptr, expression_ptr)
+pub type AggregateKey = (String, String, usize, usize);
+
+/// (resolved_form_id, signature_string)
+pub type PrefilterKey = (String, String);
 
 /// Supplies field values and cross-form semantics while a formula is evaluated.
 pub trait FormulaResolver {
@@ -45,15 +53,15 @@ pub trait FormulaResolver {
 pub struct JsonResolver<'a> {
     current: &'a JsonValue,
     origin: &'a JsonValue,
-    foreign_by_form_id: Option<&'a HashMap<String, Vec<JsonValue>>>,
+    foreign_by_form_id: Option<&'a AHashMap<String, Vec<JsonValue>>>,
     current_form_id: Option<&'a str>,
     current_form_records: Option<&'a Vec<JsonValue>>,
-    form_ref_to_id: Option<&'a HashMap<String, String>>,
-    lookup_memo: Option<&'a RefCell<HashMap<String, Value>>>,
-    aggregate_memo: Option<&'a RefCell<HashMap<String, Value>>>,
+    form_ref_to_id: Option<&'a AHashMap<String, String>>,
+    lookup_memo: Option<&'a RwLock<AHashMap<LookupKey, Value>>>,
+    aggregate_memo: Option<&'a RwLock<AHashMap<AggregateKey, Value>>>,
     aggregate_prefilter_index_memo:
-        Option<&'a RefCell<HashMap<String, HashMap<String, Vec<usize>>>>>,
-    aggregate_prefilter_plan_memo: Option<&'a RefCell<HashMap<usize, PrefilterPlan>>>,
+        Option<&'a RwLock<AHashMap<PrefilterKey, AHashMap<String, Vec<usize>>>>>,
+    aggregate_prefilter_plan_memo: Option<&'a RwLock<AHashMap<usize, PrefilterPlan>>>,
 }
 
 impl<'a> JsonResolver<'a> {
@@ -66,7 +74,7 @@ impl<'a> JsonResolver<'a> {
     pub fn new_with_foreign(
         current: &'a JsonValue,
         origin: Option<&'a JsonValue>,
-        foreign_by_form_id: Option<&'a HashMap<String, Vec<JsonValue>>>,
+        foreign_by_form_id: Option<&'a AHashMap<String, Vec<JsonValue>>>,
     ) -> Self {
         Self::new_with_context(current, origin, foreign_by_form_id, None)
     }
@@ -75,8 +83,8 @@ impl<'a> JsonResolver<'a> {
     pub fn new_with_context(
         current: &'a JsonValue,
         origin: Option<&'a JsonValue>,
-        foreign_by_form_id: Option<&'a HashMap<String, Vec<JsonValue>>>,
-        form_ref_to_id: Option<&'a HashMap<String, String>>,
+        foreign_by_form_id: Option<&'a AHashMap<String, Vec<JsonValue>>>,
+        form_ref_to_id: Option<&'a AHashMap<String, String>>,
     ) -> Self {
         Self::new_with_context_and_memo(
             current,
@@ -96,16 +104,16 @@ impl<'a> JsonResolver<'a> {
     pub(crate) fn new_with_context_and_memo(
         current: &'a JsonValue,
         origin: Option<&'a JsonValue>,
-        foreign_by_form_id: Option<&'a HashMap<String, Vec<JsonValue>>>,
+        foreign_by_form_id: Option<&'a AHashMap<String, Vec<JsonValue>>>,
         current_form_id: Option<&'a str>,
         current_form_records: Option<&'a Vec<JsonValue>>,
-        form_ref_to_id: Option<&'a HashMap<String, String>>,
-        lookup_memo: Option<&'a RefCell<HashMap<String, Value>>>,
-        aggregate_memo: Option<&'a RefCell<HashMap<String, Value>>>,
+        form_ref_to_id: Option<&'a AHashMap<String, String>>,
+        lookup_memo: Option<&'a RwLock<AHashMap<LookupKey, Value>>>,
+        aggregate_memo: Option<&'a RwLock<AHashMap<AggregateKey, Value>>>,
         aggregate_prefilter_index_memo: Option<
-            &'a RefCell<HashMap<String, HashMap<String, Vec<usize>>>>,
+            &'a RwLock<AHashMap<PrefilterKey, AHashMap<String, Vec<usize>>>>,
         >,
-        aggregate_prefilter_plan_memo: Option<&'a RefCell<HashMap<usize, PrefilterPlan>>>,
+        aggregate_prefilter_plan_memo: Option<&'a RwLock<AHashMap<usize, PrefilterPlan>>>,
     ) -> Self {
         Self {
             current,
@@ -144,26 +152,24 @@ impl JsonResolver<'_> {
             return None;
         }
         let index_memo = self.aggregate_prefilter_index_memo?;
-        let prefilter_index_key = format!(
-            "prefilter|{}|{}",
-            resolved_form_id, prefilter_plan.signature
+        let prefilter_index_key = (
+            resolved_form_id.to_string(),
+            prefilter_plan.signature.clone(),
         );
         let target_key = prefilter_conditions_key_for_origin(self, &prefilter_plan.conditions);
-        let has_index = {
-            let memo = index_memo.borrow();
-            memo.get(&prefilter_index_key).is_some()
-        };
-        if !has_index {
-            let mut built = HashMap::<String, Vec<usize>>::new();
-            for (idx, record) in records.iter().enumerate() {
-                let key = prefilter_conditions_key_for_record(record, &prefilter_plan.conditions);
-                built.entry(key).or_default().push(idx);
+        if index_memo.read().get(&prefilter_index_key).is_none() {
+            let mut writer = index_memo.write();
+            if !writer.contains_key(&prefilter_index_key) {
+                let mut built = AHashMap::<String, Vec<usize>>::new();
+                for (idx, record) in records.iter().enumerate() {
+                    let key =
+                        prefilter_conditions_key_for_record(record, &prefilter_plan.conditions);
+                    built.entry(key).or_default().push(idx);
+                }
+                writer.insert(prefilter_index_key.clone(), built);
             }
-            index_memo
-                .borrow_mut()
-                .insert(prefilter_index_key.clone(), built);
         }
-        let memo = index_memo.borrow();
+        let memo = index_memo.read();
         memo.get(&prefilter_index_key).map(|index| {
             // Important: a prefilter key miss means there are definitively no candidate rows,
             // so return an empty candidate set instead of falling back to full-table scan.
@@ -225,7 +231,7 @@ impl FormulaResolver for JsonResolver<'_> {
 
         let memo_key = lookup_memo_key(resolved_form_id, criteria, expression);
         if let (Some(key), Some(memo)) = (&memo_key, self.lookup_memo) {
-            if let Some(hit) = memo.borrow().get(key) {
+            if let Some(hit) = memo.read().get(key) {
                 return Ok(hit.clone());
             }
         }
@@ -252,15 +258,14 @@ impl FormulaResolver for JsonResolver<'_> {
             }
             let expression_value = evaluate_node(expression, &scoped)?;
             if let (Some(key), Some(memo)) = (&memo_key, self.lookup_memo) {
-                memo.borrow_mut()
-                    .insert(key.clone(), expression_value.clone());
+                memo.write().insert(key.clone(), expression_value.clone());
             }
             return Ok(expression_value);
         }
 
         tracing::debug!("lookup: no match for form_id={}", form_id);
         if let (Some(key), Some(memo)) = (&memo_key, self.lookup_memo) {
-            memo.borrow_mut().insert(key.clone(), Value::Null);
+            memo.write().insert(key.clone(), Value::Null);
         }
         Ok(Value::Null)
     }
@@ -293,7 +298,7 @@ impl FormulaResolver for JsonResolver<'_> {
         let function = function.to_ascii_uppercase();
         let memo_key = aggregate_memo_key(self, &function, resolved_form_id, criteria, expression);
         if let (Some(key), Some(memo)) = (&memo_key, self.aggregate_memo) {
-            if let Some(hit) = memo.borrow().get(key) {
+            if let Some(hit) = memo.read().get(key) {
                 return Ok(hit.clone());
             }
         }
@@ -363,7 +368,7 @@ impl FormulaResolver for JsonResolver<'_> {
                 scanned_count
             );
             if let (Some(key), Some(memo)) = (&memo_key, self.aggregate_memo) {
-                memo.borrow_mut().insert(key.clone(), Value::Null);
+                memo.write().insert(key.clone(), Value::Null);
             }
             return Ok(Value::Null);
         }
@@ -418,7 +423,7 @@ impl FormulaResolver for JsonResolver<'_> {
             result
         );
         if let (Some(key), Some(memo)) = (&memo_key, self.aggregate_memo) {
-            memo.borrow_mut().insert(key.clone(), result.clone());
+            memo.write().insert(key.clone(), result.clone());
         }
         Ok(result)
     }
@@ -428,11 +433,11 @@ impl JsonResolver<'_> {
     fn collect_prefilter_plan_cached(&self, criteria: &CompiledExpr) -> PrefilterPlan {
         let criteria_key = (criteria as *const CompiledExpr) as usize;
         if let Some(memo) = self.aggregate_prefilter_plan_memo {
-            if let Some(hit) = memo.borrow().get(&criteria_key) {
+            if let Some(hit) = memo.read().get(&criteria_key) {
                 return hit.clone();
             }
             let built = PrefilterPlan::from_criteria(criteria);
-            memo.borrow_mut().insert(criteria_key, built.clone());
+            memo.write().insert(criteria_key, built.clone());
             return built;
         }
         PrefilterPlan::from_criteria(criteria)
@@ -473,35 +478,40 @@ pub fn number(value: &Value) -> f64 {
 }
 
 /// Cache key for `LOOKUP` when criteria/expression do not reference `@` (otherwise uncacheable).
+#[inline]
 fn lookup_memo_key(
     resolved_form_id: &str,
     criteria: &CompiledExpr,
     expression: &CompiledExpr,
-) -> Option<String> {
+) -> Option<LookupKey> {
     if contains_originating_ref(criteria) || contains_originating_ref(expression) {
         return None;
     }
-    Some(format!(
-        "lookup|{}|{:?}|{:?}",
-        resolved_form_id, criteria, expression
+    Some((
+        resolved_form_id.to_string(),
+        criteria as *const _ as usize,
+        expression as *const _ as usize,
     ))
 }
 
 /// Cache key for `AGGREGATE` when criteria/expression do not reference `@`.
+#[inline]
 fn aggregate_memo_key(
     _resolver: &JsonResolver<'_>,
     function: &str,
     resolved_form_id: &str,
     criteria: &CompiledExpr,
     expression: &CompiledExpr,
-) -> Option<String> {
+) -> Option<AggregateKey> {
     // Origin-dependent aggregate keys are expensive to build and often low-hit; skip memoization.
     if contains_originating_ref(criteria) || contains_originating_ref(expression) {
         return None;
     }
-    Some(format!(
-        "aggregate|{}|{}|{:?}|{:?}",
-        function, resolved_form_id, criteria, expression
+    Some((
+        function.to_string(),
+        resolved_form_id.to_string(),
+        criteria as *const _ as usize,
+        expression as *const _ as usize,
     ))
 }
 

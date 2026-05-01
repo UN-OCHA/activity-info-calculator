@@ -1,12 +1,11 @@
 //! Unit tests for parsing, compilation, [`JsonResolver`], and `LOOKUP` / `AGGREGATE` behavior.
 
-use serde_json::json;
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use crate::formulas::{
     compile_formula, evaluate_compiled, FormulaCache, FormulaError, JsonResolver, Value,
 };
+use ahash::AHashMap;
+use serde_json::json;
+use std::sync::Arc;
 
 fn eval_with_data(formula: &str, current: serde_json::Value, origin: serde_json::Value) -> Value {
     let compiled = compile_formula(formula).expect("formula should compile");
@@ -18,7 +17,7 @@ fn eval_with_foreign_data(
     formula: &str,
     current: serde_json::Value,
     origin: serde_json::Value,
-    foreign: HashMap<String, Vec<serde_json::Value>>,
+    foreign: AHashMap<String, Vec<serde_json::Value>>,
 ) -> Value {
     let compiled = compile_formula(formula).expect("formula should compile");
     let resolver = JsonResolver::new_with_foreign(&current, Some(&origin), Some(&foreign));
@@ -29,8 +28,8 @@ fn eval_with_foreign_data_and_form_refs(
     formula: &str,
     current: serde_json::Value,
     origin: serde_json::Value,
-    foreign: HashMap<String, Vec<serde_json::Value>>,
-    form_ref_to_id: HashMap<String, String>,
+    foreign: AHashMap<String, Vec<serde_json::Value>>,
+    form_ref_to_id: AHashMap<String, String>,
 ) -> Value {
     let compiled = compile_formula(formula).expect("formula should compile");
     let resolver = JsonResolver::new_with_context(
@@ -152,7 +151,7 @@ fn core_functions_work() {
 
 #[test]
 fn json_resolver_lookup_scans_foreign_records() {
-    let mut foreign = HashMap::new();
+    let mut foreign = AHashMap::new();
     foreign.insert(
         "FORM1".to_string(),
         vec![
@@ -171,7 +170,7 @@ fn json_resolver_lookup_scans_foreign_records() {
 
 #[test]
 fn json_resolver_lookup_allows_unquoted_form_id() {
-    let mut foreign = HashMap::new();
+    let mut foreign = AHashMap::new();
     foreign.insert(
         "FORM1".to_string(),
         vec![
@@ -190,7 +189,7 @@ fn json_resolver_lookup_allows_unquoted_form_id() {
 
 #[test]
 fn json_resolver_aggregate_scans_foreign_records() {
-    let mut foreign = HashMap::new();
+    let mut foreign = AHashMap::new();
     foreign.insert(
         "FORM2".to_string(),
         vec![
@@ -210,7 +209,7 @@ fn json_resolver_aggregate_scans_foreign_records() {
 
 #[test]
 fn json_resolver_aggregate_allows_unquoted_function_and_form_id() {
-    let mut foreign = HashMap::new();
+    let mut foreign = AHashMap::new();
     foreign.insert(
         "FORM2".to_string(),
         vec![
@@ -230,7 +229,7 @@ fn json_resolver_aggregate_allows_unquoted_function_and_form_id() {
 
 #[test]
 fn json_resolver_supports_form_ref_aliases() {
-    let mut foreign = HashMap::new();
+    let mut foreign = AHashMap::new();
     foreign.insert(
         "FORM1-ID".to_string(),
         vec![
@@ -238,7 +237,7 @@ fn json_resolver_supports_form_ref_aliases() {
             json!({"DISAG_ADMIN2.REFCODE": "FR1.3", "AMOUNT_TGI": 42}),
         ],
     );
-    let mut form_ref_to_id = HashMap::new();
+    let mut form_ref_to_id = AHashMap::new();
     form_ref_to_id.insert("FORM1-PREFIX".to_string(), "FORM1-ID".to_string());
     let result = eval_with_foreign_data_and_form_refs(
         "LOOKUP(\"FORM1-PREFIX\", DISAG_ADMIN2.REFCODE == @DISAG_ADMIN2.REFCODE, AMOUNT_TGI * 2)",
@@ -252,7 +251,7 @@ fn json_resolver_supports_form_ref_aliases() {
 
 #[test]
 fn json_resolver_lookup_allows_blank_criteria() {
-    let mut foreign = HashMap::new();
+    let mut foreign = AHashMap::new();
     foreign.insert(
         "FORM1".to_string(),
         vec![json!({"AMOUNT_TGI": 10}), json!({"AMOUNT_TGI": 42})],
@@ -268,7 +267,7 @@ fn json_resolver_lookup_allows_blank_criteria() {
 
 #[test]
 fn json_resolver_aggregate_allows_blank_criteria() {
-    let mut foreign = HashMap::new();
+    let mut foreign = AHashMap::new();
     foreign.insert(
         "FORM2".to_string(),
         vec![
@@ -288,7 +287,7 @@ fn json_resolver_aggregate_allows_blank_criteria() {
 
 #[test]
 fn aggregate_sum_returns_blank_when_no_matching_records() {
-    let mut foreign = HashMap::new();
+    let mut foreign = AHashMap::new();
     foreign.insert(
         "FORM2".to_string(),
         vec![json!({"KEY": "A", "AMOUNT_TGI": 10})],
@@ -304,7 +303,7 @@ fn aggregate_sum_returns_blank_when_no_matching_records() {
 
 #[test]
 fn aggregate_sum_returns_blank_when_all_values_blank() {
-    let mut foreign = HashMap::new();
+    let mut foreign = AHashMap::new();
     foreign.insert(
         "FORM2".to_string(),
         vec![
@@ -323,7 +322,7 @@ fn aggregate_sum_returns_blank_when_all_values_blank() {
 
 #[test]
 fn aggregate_sum_ignores_blank_values_when_non_blank_exists() {
-    let mut foreign = HashMap::new();
+    let mut foreign = AHashMap::new();
     foreign.insert(
         "FORM2".to_string(),
         vec![

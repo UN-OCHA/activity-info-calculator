@@ -6,21 +6,22 @@
 
 use crate::activityinfo::ActivityInfoTransport;
 use crate::formulas::{
-    evaluate_compiled, value_to_json, CompiledExpr, CompiledExpression, FormulaCache, JsonResolver,
-    Value,
+    evaluate_compiled, value_to_json, AggregateKey, CompiledExpr, CompiledExpression, FormulaCache,
+    JsonResolver, LookupKey, PrefilterKey, Value,
 };
 use crate::utils;
-use anyhow::{Context, Result};
+use ahash::{AHashMap, AHashSet};
+use anyhow::{anyhow, Context, Result};
 use futures::future::try_join_all;
 use itertools::Itertools;
 use openapi_activityinfo::models::{
     DatabaseTree, QueryRowsColumn, QueryRowsFilterSet, QueryRowsRequest, QueryRowsRowSource,
     RecordUpdateDto, UpdateFormRecordsDto,
 };
+use parking_lot::RwLock;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
 use std::cmp::PartialEq;
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -72,11 +73,11 @@ struct FormulaExecutionPlan<'a> {
     formula_record: &'a CalculationFormulaRecord,
     filter: Arc<CompiledExpression>,
     formula: Arc<CompiledExpression>,
-    form_ref_to_id: HashMap<String, String>,
-    foreign_forms_requiring_rows: HashSet<String>,
-    target_required_columns: HashSet<String>,
-    foreign_required_columns: HashMap<String, HashSet<String>>,
-    foreign_filter_sets: HashMap<String, Vec<QueryRowsFilterSet>>,
+    form_ref_to_id: AHashMap<String, String>,
+    foreign_forms_requiring_rows: AHashSet<String>,
+    target_required_columns: AHashSet<String>,
+    foreign_required_columns: AHashMap<String, AHashSet<String>>,
+    foreign_filter_sets: AHashMap<String, Vec<QueryRowsFilterSet>>,
 }
 
 #[derive(Default)]
@@ -218,7 +219,7 @@ impl ExternalCalculationRunner {
         records: Vec<&'a CalculationFormulaRecord>,
     ) -> Vec<(String, Vec<&'a CalculationFormulaRecord>)> {
         let mut seen_order: Vec<String> = Vec::new();
-        let mut by_form: HashMap<String, Vec<&'a CalculationFormulaRecord>> = HashMap::new();
+        let mut by_form: AHashMap<String, Vec<&'a CalculationFormulaRecord>> = AHashMap::new();
         for record in records {
             let label = record.form_label.clone();
             if !by_form.contains_key(&label) {
@@ -292,7 +293,7 @@ impl ExternalCalculationRunner {
                     .chain(plan.foreign_forms_requiring_rows.iter().cloned())
             })
             .filter(|form_id| form_id.as_str() != form.id.as_str())
-            .collect::<HashSet<_>>();
+            .collect::<AHashSet<_>>();
         let foreign_filter_sets = self.merge_safe_foreign_filter_sets(&plans);
         let mut fetch_counters = FetchCounters::default();
         let foreign_cache = self
@@ -310,7 +311,7 @@ impl ExternalCalculationRunner {
                 .iter()
                 .filter(|plan| repeat_idx < plan.formula_record.repeat)
                 .flat_map(|plan| plan.target_required_columns.iter().cloned())
-                .collect::<HashSet<_>>();
+                .collect::<AHashSet<_>>();
             // Self-aggregate/lookup formulas (foreign form == current target form) evaluate against the
             // same fetched row set; include only columns required by formulas active in this repeat.
             for plan in plans
@@ -333,12 +334,12 @@ impl ExternalCalculationRunner {
                 .await
                 .context("failed to fetch target form records for evaluation pass")?;
             let fetch_us = fetch_start.elapsed().as_micros();
-            let lookup_memo = RefCell::new(HashMap::<String, Value>::new());
-            let aggregate_memo = RefCell::new(HashMap::<String, Value>::new());
+            let lookup_memo = RwLock::new(AHashMap::<LookupKey, Value>::new());
+            let aggregate_memo = RwLock::new(AHashMap::<AggregateKey, Value>::new());
             let aggregate_prefilter_index_memo =
-                RefCell::new(HashMap::<String, HashMap<String, Vec<usize>>>::new());
+                RwLock::new(AHashMap::<PrefilterKey, AHashMap<String, Vec<usize>>>::new());
             let aggregate_prefilter_conditions_memo =
-                RefCell::new(HashMap::<usize, crate::formulas::PrefilterPlan>::new());
+                RwLock::new(AHashMap::<usize, crate::formulas::PrefilterPlan>::new());
             let mut eval_us = 0_u128;
             let mut update_us = 0_u128;
             let mut formulas_run = 0_usize;
@@ -373,11 +374,11 @@ impl ExternalCalculationRunner {
                 self.apply_updates(&exec_ctx, updates).await?;
                 update_us += update_start.elapsed().as_micros();
             }
-            let lookup_memo_entries = lookup_memo.borrow().len();
-            let aggregate_memo_entries = aggregate_memo.borrow().len();
-            let aggregate_prefilter_index_entries = aggregate_prefilter_index_memo.borrow().len();
+            let lookup_memo_entries = lookup_memo.read().len();
+            let aggregate_memo_entries = aggregate_memo.read().len();
+            let aggregate_prefilter_index_entries = aggregate_prefilter_index_memo.read().len();
             let aggregate_prefilter_conditions_entries =
-                aggregate_prefilter_conditions_memo.borrow().len();
+                aggregate_prefilter_conditions_memo.read().len();
             tracing::debug!(
                 "repeat {}/{} for {}: records={}, formulas={}, updates={}, fetch_us={}, eval_us={}, update_us={}, total_us={}, lookup_memo_entries={}, aggregate_memo_entries={}, aggregate_prefilter_index_entries={}, aggregate_prefilter_conditions_entries={}, query_rows_calls={}, fallback_get_form_calls={}",
                 repeat_idx + 1,
@@ -398,10 +399,10 @@ impl ExternalCalculationRunner {
                 fetch_counters.fallback_get_form_calls
             );
             // Release large memo payloads before the end of the repeat scope to reduce destructor work.
-            lookup_memo.borrow_mut().clear();
-            aggregate_memo.borrow_mut().clear();
-            aggregate_prefilter_index_memo.borrow_mut().clear();
-            aggregate_prefilter_conditions_memo.borrow_mut().clear();
+            lookup_memo.write().clear();
+            aggregate_memo.write().clear();
+            aggregate_prefilter_index_memo.write().clear();
+            aggregate_prefilter_conditions_memo.write().clear();
 
             if repeat_updates_count == 0 && repeat_idx + 1 < max_repeat {
                 tracing::info!(
@@ -425,57 +426,75 @@ impl ExternalCalculationRunner {
         records: &Vec<serde_json::Value>,
         filter: &CompiledExpression,
         formula: &CompiledExpression,
-        foreign_records: &HashMap<String, Vec<serde_json::Value>>,
-        form_ref_to_id: &HashMap<String, String>,
-        lookup_memo: &RefCell<HashMap<String, Value>>,
-        aggregate_memo: &RefCell<HashMap<String, Value>>,
-        aggregate_prefilter_index_memo: &RefCell<HashMap<String, HashMap<String, Vec<usize>>>>,
-        aggregate_prefilter_conditions_memo: &RefCell<
-            HashMap<usize, crate::formulas::PrefilterPlan>,
+        foreign_records: &AHashMap<String, Vec<serde_json::Value>>,
+        form_ref_to_id: &AHashMap<String, String>,
+        lookup_memo: &RwLock<AHashMap<LookupKey, Value>>,
+        aggregate_memo: &RwLock<AHashMap<AggregateKey, Value>>,
+        aggregate_prefilter_index_memo: &RwLock<
+            AHashMap<PrefilterKey, AHashMap<String, Vec<usize>>>,
+        >,
+        aggregate_prefilter_conditions_memo: &RwLock<
+            AHashMap<usize, crate::formulas::PrefilterPlan>,
         >,
     ) -> Result<Vec<RecordUpdateDto>> {
-        let mut updates: Vec<RecordUpdateDto> = Vec::new();
-
         let target = format!("{}_ECALC", exec_ctx.formula_record.field_code);
         let form_id = exec_ctx.form_id.to_string();
 
-        for record_json in records.iter() {
-            let resolver = JsonResolver::new_with_context_and_memo(
-                record_json,
-                None,
-                Some(foreign_records),
-                Some(exec_ctx.form_id),
-                Some(records),
-                Some(form_ref_to_id),
-                Some(lookup_memo),
-                Some(aggregate_memo),
-                Some(aggregate_prefilter_index_memo),
-                Some(aggregate_prefilter_conditions_memo),
-            );
+        records
+            .par_iter()
+            .filter_map(|record_json| {
+                let resolver = JsonResolver::new_with_context_and_memo(
+                    record_json,
+                    None,
+                    Some(foreign_records),
+                    Some(exec_ctx.form_id),
+                    Some(records),
+                    Some(form_ref_to_id),
+                    Some(lookup_memo),
+                    Some(aggregate_memo),
+                    Some(aggregate_prefilter_index_memo),
+                    Some(aggregate_prefilter_conditions_memo),
+                );
 
-            if !evaluate_compiled(filter, &resolver)?.is_truthy() {
-                continue;
-            }
+                // 1. Handle the filter (replaces the first 'continue')
+                let is_truthy = match evaluate_compiled(filter, &resolver) {
+                    Ok(v) => v.is_truthy(),
+                    Err(e) => return Some(Err(e.into())), // Propagate error
+                };
 
-            let result_json = value_to_json(&evaluate_compiled(formula, &resolver)?);
-            let null_json = serde_json::Value::Null;
-            let current_value = record_json.get(&target).unwrap_or(&null_json);
+                if !is_truthy {
+                    return None; // This is your 'continue'
+                }
 
-            if current_value == &result_json {
-                continue;
-            }
+                // 2. Evaluate the formula
+                let result_json = match evaluate_compiled(formula, &resolver) {
+                    Ok(v) => value_to_json(&v),
+                    Err(e) => return Some(Err(e.into())),
+                };
 
-            debug_assert!(record_json.get("@id").is_some());
-            let record_id = record_json["@id"].as_str().context("record missing @id")?;
-            let fields = HashMap::from([(target.clone(), result_json)]);
-            updates.push(RecordUpdateDto::new(
-                form_id.clone(),
-                record_id.to_string(),
-                fields,
-            ));
-        }
+                let null_json = serde_json::Value::Null;
+                let current_value = record_json.get(&target).unwrap_or(&null_json);
 
-        Ok(updates)
+                // 3. Check for changes (replaces the second 'continue')
+                if current_value == &result_json {
+                    return None;
+                }
+
+                // 4. Construct the DTO
+                let record_id = match record_json["@id"].as_str() {
+                    Some(id) => id,
+                    None => return Some(Err(anyhow!("record missing @id"))),
+                };
+
+                let fields = AHashMap::from([(target.clone(), result_json)]);
+
+                Some(Ok(RecordUpdateDto::new(
+                    form_id.clone(),
+                    record_id.to_string(),
+                    fields.into_iter().collect(),
+                )))
+            })
+            .collect::<Result<Vec<RecordUpdateDto>>>()
     }
 
     /// Compiles filter and formula strings and derives column / foreign-form requirements per row.
@@ -504,9 +523,9 @@ impl ExternalCalculationRunner {
                     .collect_referenced_form_ids(filter.as_ref(), formula.as_ref())
                     .context("failed to resolve lookup/aggregate form references")?;
                 let foreign_forms_requiring_rows =
-                    form_ref_to_id.values().cloned().collect::<HashSet<_>>();
-                let mut target_required_columns = HashSet::new();
-                let mut foreign_required_columns = HashMap::new();
+                    form_ref_to_id.values().cloned().collect::<AHashSet<_>>();
+                let mut target_required_columns = AHashSet::new();
+                let mut foreign_required_columns = AHashMap::new();
                 self.collect_required_columns_from_expr(
                     &filter.root,
                     None,
@@ -521,7 +540,7 @@ impl ExternalCalculationRunner {
                     &mut target_required_columns,
                     &mut foreign_required_columns,
                 )?;
-                let mut foreign_filter_sets = HashMap::new();
+                let mut foreign_filter_sets = AHashMap::new();
                 self.collect_foreign_filter_sets_from_expr(
                     &filter.root,
                     &form_ref_to_id,
@@ -552,8 +571,8 @@ impl ExternalCalculationRunner {
         &self,
         filter: &CompiledExpression,
         formula: &CompiledExpression,
-    ) -> Result<HashMap<String, String>> {
-        let mut form_ref_to_id = HashMap::new();
+    ) -> Result<AHashMap<String, String>> {
+        let mut form_ref_to_id = AHashMap::new();
         self.collect_form_ids_from_expr(&filter.root, &mut form_ref_to_id)?;
         self.collect_form_ids_from_expr(&formula.root, &mut form_ref_to_id)?;
         Ok(form_ref_to_id)
@@ -563,7 +582,7 @@ impl ExternalCalculationRunner {
     fn collect_form_ids_from_expr(
         &self,
         expr: &CompiledExpr,
-        form_ref_to_id: &mut HashMap<String, String>,
+        form_ref_to_id: &mut AHashMap<String, String>,
     ) -> Result<()> {
         match expr {
             CompiledExpr::Literal(_) | CompiledExpr::Variable(_) => {}
@@ -609,16 +628,16 @@ impl ExternalCalculationRunner {
     /// Loads all foreign forms needed by `plans` in parallel (query-rows when enabled, else full form fetch).
     async fn fetch_foreign_records(
         &self,
-        form_ids: &HashSet<String>,
+        form_ids: &AHashSet<String>,
         plans: &[FormulaExecutionPlan<'_>],
-        foreign_filter_sets: &HashMap<String, Vec<QueryRowsFilterSet>>,
+        foreign_filter_sets: &AHashMap<String, Vec<QueryRowsFilterSet>>,
         counters: &mut FetchCounters,
-    ) -> Result<HashMap<String, Vec<serde_json::Value>>> {
+    ) -> Result<AHashMap<String, Vec<serde_json::Value>>> {
         if form_ids.is_empty() {
-            return Ok(HashMap::new());
+            return Ok(AHashMap::new());
         }
 
-        let mut required_by_form: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut required_by_form: AHashMap<String, AHashSet<String>> = AHashMap::new();
         for plan in plans {
             for (form_id, cols) in &plan.foreign_required_columns {
                 required_by_form
@@ -669,7 +688,7 @@ impl ExternalCalculationRunner {
             .await
             .context("could not retrieve foreign form records from parallel fetch")?;
 
-        let mut foreign_records = HashMap::new();
+        let mut foreign_records = AHashMap::new();
         for (form_id, records, used_query_rows, used_fallback) in joined {
             if used_query_rows {
                 counters.query_rows_calls += 1;
@@ -686,7 +705,7 @@ impl ExternalCalculationRunner {
     async fn fetch_form_records(
         &self,
         form_id: &str,
-        required_columns: &HashSet<String>,
+        required_columns: &AHashSet<String>,
         counters: &mut FetchCounters,
     ) -> Result<Vec<serde_json::Value>> {
         if USE_QUERY_ROWS_FETCH {
@@ -783,9 +802,9 @@ impl ExternalCalculationRunner {
         &self,
         expr: &CompiledExpr,
         current_foreign_form: Option<&str>,
-        form_ref_to_id: &HashMap<String, String>,
-        target_columns: &mut HashSet<String>,
-        foreign_columns: &mut HashMap<String, HashSet<String>>,
+        form_ref_to_id: &AHashMap<String, String>,
+        target_columns: &mut AHashSet<String>,
+        foreign_columns: &mut AHashMap<String, AHashSet<String>>,
     ) -> Result<()> {
         match expr {
             CompiledExpr::Literal(_) => {}
@@ -896,8 +915,8 @@ impl ExternalCalculationRunner {
     fn collect_foreign_filter_sets_from_expr(
         &self,
         expr: &CompiledExpr,
-        form_ref_to_id: &HashMap<String, String>,
-        foreign_filter_sets: &mut HashMap<String, Vec<QueryRowsFilterSet>>,
+        form_ref_to_id: &AHashMap<String, String>,
+        foreign_filter_sets: &mut AHashMap<String, Vec<QueryRowsFilterSet>>,
     ) -> Result<()> {
         match expr {
             CompiledExpr::Literal(_) | CompiledExpr::Variable(_) => {}
@@ -966,8 +985,8 @@ impl ExternalCalculationRunner {
     fn merge_safe_foreign_filter_sets(
         &self,
         plans: &[FormulaExecutionPlan<'_>],
-    ) -> HashMap<String, Vec<QueryRowsFilterSet>> {
-        let mut by_form: HashMap<String, Vec<Vec<QueryRowsFilterSet>>> = HashMap::new();
+    ) -> AHashMap<String, Vec<QueryRowsFilterSet>> {
+        let mut by_form: AHashMap<String, Vec<Vec<QueryRowsFilterSet>>> = AHashMap::new();
         for plan in plans {
             for (form_id, sets) in &plan.foreign_filter_sets {
                 by_form
@@ -1017,7 +1036,7 @@ impl ExternalCalculationRunner {
             return None;
         }
 
-        let mut values_by_column: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut values_by_column: AHashMap<String, AHashSet<String>> = AHashMap::new();
         for group in groups {
             for set in group {
                 values_by_column
@@ -1142,7 +1161,7 @@ impl ExternalCalculationRunner {
 /// Builds a [`QueryRowsRequest`] for the given form id, optional filter sets, and required columns.
 fn build_query_rows_request(
     form_id: &str,
-    required_columns: &HashSet<String>,
+    required_columns: &AHashSet<String>,
     filter_sets: Option<Vec<QueryRowsFilterSet>>,
 ) -> QueryRowsRequest {
     let columns = std::iter::once({
