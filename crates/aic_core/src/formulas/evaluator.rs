@@ -197,6 +197,22 @@ fn eval_function(
             let form_id = as_string(&evaluate_node(&args[1], resolver)?);
             resolver.aggregate(&function, &form_id, &args[2], &args[3])
         }
+        "MOSAIC" => {
+            if args.len() < 5 || args.len() % 2 == 0 {
+                return Err(FormulaError::Eval(
+                    "MOSAIC expects 5+ args: table, filter, value, and GroupCol/GroupFn pairs"
+                        .to_string(),
+                ));
+            }
+            let form_id = as_string(&evaluate_node(&args[0], resolver)?);
+            let mut group_cols = Vec::new();
+            let mut group_fns = Vec::new();
+            for idx in (3..args.len()).step_by(2) {
+                group_cols.push(args[idx].clone());
+                group_fns.push(as_string(&evaluate_node(&args[idx + 1], resolver)?));
+            }
+            resolver.mosaic(&form_id, &args[1], &args[2], &group_cols, &group_fns)
+        }
         _ => Err(FormulaError::UnknownFunction {
             name: upper_name.to_string(),
         }),
@@ -268,6 +284,13 @@ fn function_specs() -> &'static HashMap<&'static str, FunctionSpec> {
                 FunctionSpec {
                     min_args: 4,
                     max_args: 4,
+                },
+            ),
+            (
+                "MOSAIC",
+                FunctionSpec {
+                    min_args: 5,
+                    max_args: usize::MAX,
                 },
             ),
         ])

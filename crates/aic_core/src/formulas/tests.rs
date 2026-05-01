@@ -341,6 +341,72 @@ fn aggregate_sum_ignores_blank_values_when_non_blank_exists() {
 }
 
 #[test]
+fn mosaic_reduces_nested_groups_from_worked_example() {
+    let rows = vec![
+        json!({"CDE":"CLHEA","CDL":"CL","Admin1":"North","Period":"Jan","AMOUNT_REA":82}),
+        json!({"CDE":"CLEDU","CDL":"CL","Admin1":"North","Period":"Jan","AMOUNT_REA":43}),
+        json!({"CDE":"CLFSC","CDL":"CL","Admin1":"North","Period":"Jan","AMOUNT_REA":92}),
+        json!({"CDE":"CLHEA","CDL":"CL","Admin1":"East","Period":"Jan","AMOUNT_REA":70}),
+        json!({"CDE":"CLEDU","CDL":"CL","Admin1":"East","Period":"Jan","AMOUNT_REA":88}),
+        json!({"CDE":"CLFSC","CDL":"CL","Admin1":"East","Period":"Jan","AMOUNT_REA":11}),
+        json!({"CDE":"CLHEA","CDL":"CL","Admin1":"South","Period":"Jan","AMOUNT_REA":28}),
+        json!({"CDE":"CLEDU","CDL":"CL","Admin1":"South","Period":"Jan","AMOUNT_REA":34}),
+        json!({"CDE":"CLFSC","CDL":"CL","Admin1":"South","Period":"Jan","AMOUNT_REA":83}),
+        json!({"CDE":"CLHEA","CDL":"CL","Admin1":"North","Period":"Feb","AMOUNT_REA":13}),
+        json!({"CDE":"CLEDU","CDL":"CL","Admin1":"North","Period":"Feb","AMOUNT_REA":49}),
+        json!({"CDE":"CLFSC","CDL":"CL","Admin1":"North","Period":"Feb","AMOUNT_REA":28}),
+        json!({"CDE":"CLHEA","CDL":"CL","Admin1":"East","Period":"Feb","AMOUNT_REA":72}),
+        json!({"CDE":"CLEDU","CDL":"CL","Admin1":"East","Period":"Feb","AMOUNT_REA":66}),
+        json!({"CDE":"CLFSC","CDL":"CL","Admin1":"East","Period":"Feb","AMOUNT_REA":63}),
+        json!({"CDE":"CLHEA","CDL":"CL","Admin1":"South","Period":"Feb","AMOUNT_REA":37}),
+        json!({"CDE":"CLEDU","CDL":"CL","Admin1":"South","Period":"Feb","AMOUNT_REA":33}),
+        json!({"CDE":"CLFSC","CDL":"CL","Admin1":"South","Period":"Feb","AMOUNT_REA":23}),
+        json!({"CDE":"CLHEA","CDL":"CL","Admin1":"North","Period":"Mar","AMOUNT_REA":74}),
+        json!({"CDE":"CLEDU","CDL":"CL","Admin1":"North","Period":"Mar","AMOUNT_REA":61}),
+        json!({"CDE":"CLFSC","CDL":"CL","Admin1":"North","Period":"Mar","AMOUNT_REA":90}),
+        json!({"CDE":"CLHEA","CDL":"CL","Admin1":"East","Period":"Mar","AMOUNT_REA":69}),
+        json!({"CDE":"CLEDU","CDL":"CL","Admin1":"East","Period":"Mar","AMOUNT_REA":83}),
+        json!({"CDE":"CLFSC","CDL":"CL","Admin1":"East","Period":"Mar","AMOUNT_REA":86}),
+        json!({"CDE":"CLHEA","CDL":"CL","Admin1":"South","Period":"Mar","AMOUNT_REA":95}),
+        json!({"CDE":"CLEDU","CDL":"CL","Admin1":"South","Period":"Mar","AMOUNT_REA":72}),
+        json!({"CDE":"CLFSC","CDL":"CL","Admin1":"South","Period":"Mar","AMOUNT_REA":25}),
+    ];
+    let mut foreign = AHashMap::new();
+    foreign.insert("6.2A".to_string(), rows);
+
+    let result = eval_with_foreign_data(
+        "MOSAIC(6.2A, CDL == \"CL\", AMOUNT_REA, Period, SUM, CDE, MAX, Admin1, SUM)",
+        json!({}),
+        json!({}),
+        foreign,
+    );
+    assert_eq!(result, Value::Number(607.0));
+}
+
+#[test]
+fn mosaic_latest_uses_associated_group_column() {
+    let mut foreign = AHashMap::new();
+    foreign.insert(
+        "F".to_string(),
+        vec![
+            json!({"site":"A","month":"Jan","score":3}),
+            json!({"site":"A","month":"Mar","score":9}),
+            json!({"site":"A","month":"Feb","score":4}),
+            json!({"site":"B","month":"Jan","score":8}),
+            json!({"site":"B","month":"Mar","score":1}),
+        ],
+    );
+    let result = eval_with_foreign_data(
+        "MOSAIC(F, \"\", score, month, LATEST, site, SUM)",
+        json!({}),
+        json!({}),
+        foreign,
+    );
+    // Latest at A is 9 (Mar), latest at B is 1 (Mar), then SUM = 10.
+    assert_eq!(result, Value::Number(10.0));
+}
+
+#[test]
 fn formula_cache_reuses_compiled_instances() {
     let cache = FormulaCache::default();
     let first = cache.get_or_compile("1+1").expect("first compile");

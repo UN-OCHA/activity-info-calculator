@@ -109,25 +109,33 @@ fn is_supported_function(name: &str) -> bool {
     matches!(
         name,
         "IF" | "COALESCE" | "ISBLANK" | "ISNUMBER" | "SUM" | "COUNT" | "CONCAT" | "LOOKUP"
-            | "AGGREGATE"
+            | "AGGREGATE" | "MOSAIC"
     )
 }
 
 fn coerce_identifier_args_to_string_literals(name: &str, args: &mut [CompiledExpr]) {
-    let indexes: &[usize] = match name {
-        "LOOKUP" => &[0],
-        "AGGREGATE" => &[0, 1],
-        _ => &[],
-    };
+    let mut indexes = Vec::new();
+    match name {
+        "LOOKUP" => indexes.push(0),
+        "AGGREGATE" => indexes.extend([0, 1]),
+        "MOSAIC" => {
+            indexes.push(0);
+            // Group functions are in slots 4, 6, 8, ... (if present).
+            for idx in (4..args.len()).step_by(2) {
+                indexes.push(idx);
+            }
+        }
+        _ => {}
+    }
 
     for index in indexes {
-        let Some(CompiledExpr::Variable(path)) = args.get_mut(*index) else {
+        let Some(CompiledExpr::Variable(path)) = args.get_mut(index) else {
             continue;
         };
         if path.originating {
             continue;
         }
         let text = path.segments.join(".");
-        args[*index] = CompiledExpr::Literal(Value::String(text));
+        args[index] = CompiledExpr::Literal(Value::String(text));
     }
 }

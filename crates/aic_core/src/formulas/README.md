@@ -211,6 +211,17 @@ Function names are case-insensitive at parse time (normalized to uppercase for d
   - `COUNT` returns number of matched records
 - Unknown aggregate function returns an eval error.
 
+### `MOSAIC(formId, criteria, expression, groupCol1, groupFn1, groupCol2, groupFn2, ...)`
+
+- Arity: 5..N with required `groupCol/groupFn` pairs (odd number of args overall).
+- Filters rows like `AGGREGATE`, then performs nested reductions from left to right:
+  - Step 1 uses `groupFn1`, grouping by `groupCol2..groupColN`
+  - Step 2 uses `groupFn2`, grouping by `groupCol3..groupColN`
+  - ...
+  - Final step uses `groupFnN` with no remaining groups.
+- Supported MOSAIC functions: `SUM`, `COUNT`, `MIN`, `MAX`, `AVG`, `AVERAGE`, `LATEST`.
+- `LATEST` is MOSAIC-only and picks the value associated with the latest value of the current stage’s `groupCol`.
+
 ## Error Behavior
 
 Possible error classes include:

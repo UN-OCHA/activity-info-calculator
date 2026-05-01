@@ -47,6 +47,18 @@ pub trait FormulaResolver {
     ) -> Result<Value, FormulaError> {
         Ok(Value::Null)
     }
+
+    /// Nested group reduction: filter rows, aggregate by trailing group columns, then repeat.
+    fn mosaic(
+        &self,
+        _form_id: &str,
+        _criteria: &CompiledExpr,
+        _expression: &CompiledExpr,
+        _group_cols: &[CompiledExpr],
+        _group_fns: &[String],
+    ) -> Result<Value, FormulaError> {
+        Ok(Value::Null)
+    }
 }
 
 /// [`FormulaResolver`] backed by JSON objects for the “current” form row and optional related data.
@@ -427,6 +439,257 @@ impl FormulaResolver for JsonResolver<'_> {
         }
         Ok(result)
     }
+
+    fn mosaic(
+        &self,
+        form_id: &str,
+        criteria: &CompiledExpr,
+        expression: &CompiledExpr,
+        group_cols: &[CompiledExpr],
+        group_fns: &[String],
+    ) -> Result<Value, FormulaError> {
+        if group_cols.is_empty() || group_cols.len() != group_fns.len() {
+            return Err(FormulaError::Eval(
+                "MOSAIC expects matching GroupCol/GroupFn pairs".to_string(),
+            ));
+        }
+
+        let resolved_form_id = self
+            .form_ref_to_id
+            .and_then(|map| map.get(form_id))
+            .map(String::as_str)
+            .unwrap_or(form_id);
+        let records = match self.records_for_form(resolved_form_id) {
+            Some(records) => records,
+            None => return Ok(Value::Null),
+        };
+
+        let criteria_is_blank = is_blank_criteria_expr(criteria);
+        let mut rows = Vec::new();
+        for record in records {
+            let scoped = JsonResolver::new_with_context_and_memo(
+                record,
+                Some(self.origin),
+                self.foreign_by_form_id,
+                self.current_form_id,
+                self.current_form_records,
+                self.form_ref_to_id,
+                self.lookup_memo,
+                self.aggregate_memo,
+                self.aggregate_prefilter_index_memo,
+                self.aggregate_prefilter_plan_memo,
+            );
+            if !criteria_is_blank {
+                let criteria_value = evaluate_node(criteria, &scoped)?;
+                if !criteria_value.is_truthy() {
+                    continue;
+                }
+            }
+
+            let mut keys = Vec::with_capacity(group_cols.len());
+            for group_col in group_cols {
+                keys.push(evaluate_node(group_col, &scoped)?);
+            }
+            let value = evaluate_node(expression, &scoped)?;
+            rows.push(MosaicRow { keys, value });
+        }
+
+        if rows.is_empty() {
+            return Ok(Value::Null);
+        }
+
+        for function in group_fns {
+            let function = normalize_mosaic_fn(function)?;
+            let mut grouped: AHashMap<String, Vec<&MosaicRow>> = AHashMap::new();
+            for row in &rows {
+                let group_key = mosaic_group_key(&row.keys[1..]);
+                grouped.entry(group_key).or_default().push(row);
+            }
+
+            let mut reduced = Vec::with_capacity(grouped.len());
+            for (_, members) in grouped {
+                let result = apply_mosaic_function(&function, &members)?;
+                let next_keys = members
+                    .first()
+                    .map(|row| row.keys[1..].to_vec())
+                    .unwrap_or_default();
+                reduced.push(MosaicRow {
+                    keys: next_keys,
+                    value: result,
+                });
+            }
+            rows = reduced;
+        }
+
+        if rows.len() != 1 {
+            return Err(FormulaError::Eval(
+                "MOSAIC did not reduce to a single value".to_string(),
+            ));
+        }
+        Ok(rows[0].value.clone())
+    }
+}
+
+struct MosaicRow {
+    keys: Vec<Value>,
+    value: Value,
+}
+
+fn normalize_mosaic_fn(function: &str) -> Result<String, FormulaError> {
+    let normalized = function.to_ascii_uppercase();
+    match normalized.as_str() {
+        "SUM" | "COUNT" | "MIN" | "MAX" | "AVG" | "AVERAGE" | "LATEST" => Ok(normalized),
+        _ => Err(FormulaError::Eval(format!(
+            "unsupported MOSAIC function '{}'",
+            function
+        ))),
+    }
+}
+
+fn apply_mosaic_function(function: &str, rows: &[&MosaicRow]) -> Result<Value, FormulaError> {
+    match function {
+        "SUM" => {
+            let mut numeric_count = 0usize;
+            let mut sum = 0.0;
+            for row in rows {
+                if let Some(v) = non_blank_number(&row.value) {
+                    numeric_count += 1;
+                    sum += v;
+                }
+            }
+            if numeric_count == 0 {
+                Ok(Value::Null)
+            } else {
+                Ok(Value::Number(sum))
+            }
+        }
+        "COUNT" => Ok(Value::Number(rows.len() as f64)),
+        "MIN" => {
+            let mut best = f64::INFINITY;
+            let mut found = false;
+            for row in rows {
+                if let Some(v) = non_blank_number(&row.value) {
+                    found = true;
+                    best = best.min(v);
+                }
+            }
+            if found {
+                Ok(Value::Number(best))
+            } else {
+                Ok(Value::Null)
+            }
+        }
+        "MAX" => {
+            let mut best = f64::NEG_INFINITY;
+            let mut found = false;
+            for row in rows {
+                if let Some(v) = non_blank_number(&row.value) {
+                    found = true;
+                    best = best.max(v);
+                }
+            }
+            if found {
+                Ok(Value::Number(best))
+            } else {
+                Ok(Value::Null)
+            }
+        }
+        "AVG" | "AVERAGE" => {
+            let mut numeric_count = 0usize;
+            let mut sum = 0.0;
+            for row in rows {
+                if let Some(v) = non_blank_number(&row.value) {
+                    numeric_count += 1;
+                    sum += v;
+                }
+            }
+            if numeric_count == 0 {
+                Ok(Value::Null)
+            } else {
+                Ok(Value::Number(sum / numeric_count as f64))
+            }
+        }
+        "LATEST" => {
+            let mut best_row: Option<&MosaicRow> = None;
+            for row in rows {
+                let Some(latest_key) = row.keys.first() else {
+                    continue;
+                };
+                let Some(current_best) = best_row else {
+                    best_row = Some(*row);
+                    continue;
+                };
+                if compare_latest_keys(latest_key, &current_best.keys[0]).is_gt() {
+                    best_row = Some(*row);
+                }
+            }
+            Ok(best_row
+                .map(|row| row.value.clone())
+                .unwrap_or(Value::Null))
+        }
+        _ => Err(FormulaError::Eval(format!(
+            "unsupported MOSAIC function '{}'",
+            function
+        ))),
+    }
+}
+
+fn compare_latest_keys(left: &Value, right: &Value) -> std::cmp::Ordering {
+    match (left, right) {
+        (Value::Number(a), Value::Number(b)) => {
+            a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+        }
+        (Value::String(a), Value::String(b)) => match (month_order(a), month_order(b)) {
+            (Some(am), Some(bm)) => am.cmp(&bm),
+            _ => a.cmp(b),
+        },
+        _ => latest_rank(left).cmp(&latest_rank(right)),
+    }
+}
+
+fn latest_rank(value: &Value) -> i64 {
+    match value {
+        Value::Number(v) => *v as i64,
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if let Ok(v) = trimmed.parse::<i64>() {
+                return v;
+            }
+            month_order(trimmed).unwrap_or_default() as i64
+        }
+        Value::Bool(v) => i64::from(*v),
+        Value::Null => 0,
+    }
+}
+
+fn month_order(input: &str) -> Option<u8> {
+    match input.to_ascii_uppercase().as_str() {
+        "JAN" | "JANUARY" => Some(1),
+        "FEB" | "FEBRUARY" => Some(2),
+        "MAR" | "MARCH" => Some(3),
+        "APR" | "APRIL" => Some(4),
+        "MAY" => Some(5),
+        "JUN" | "JUNE" => Some(6),
+        "JUL" | "JULY" => Some(7),
+        "AUG" | "AUGUST" => Some(8),
+        "SEP" | "SEPT" | "SEPTEMBER" => Some(9),
+        "OCT" | "OCTOBER" => Some(10),
+        "NOV" | "NOVEMBER" => Some(11),
+        "DEC" | "DECEMBER" => Some(12),
+        _ => None,
+    }
+}
+
+fn mosaic_group_key(values: &[Value]) -> String {
+    let mut key = String::new();
+    for value in values {
+        let part = value_match_key(value);
+        key.push_str(&part.len().to_string());
+        key.push(':');
+        key.push_str(&part);
+        key.push('|');
+    }
+    key
 }
 
 impl JsonResolver<'_> {
