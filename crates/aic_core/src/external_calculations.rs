@@ -119,12 +119,12 @@ impl ExternalCalculationRunner {
 
     /// Executes all external calculation rows for this database: grouped by target form, in
     /// configured repeat passes, with optional early stop when a repeat produces no updates.
-    pub async fn run(&mut self) -> Result<()> {
+    pub async fn run(&mut self, init_calcorder: usize) -> Result<()> {
         let records = self.get_calculation_formula_records().await?;
         tracing::info!("retrieved {} calculation formula records", records.len());
         self.validate_formula_syntax(records.as_slice())?;
 
-        let external_records = self.get_sorted_external_records(&records);
+        let external_records = self.get_sorted_external_records(&records, init_calcorder);
 
         tracing::info!(
             "will process {} external calculations",
@@ -200,10 +200,14 @@ impl ExternalCalculationRunner {
     fn get_sorted_external_records<'a>(
         &self,
         records: &'a [CalculationFormulaRecord],
+        init_calcorder: usize,
     ) -> Vec<&'a CalculationFormulaRecord> {
         records
             .iter()
-            .filter(|r| r.kind == CalculationFormulaKind::External)
+            .filter(|r| {
+                r.kind == CalculationFormulaKind::External
+                    && r.order.is_some_and(|o| o >= init_calcorder)
+            })
             .sorted_by_key(|r| r.order)
             .collect()
     }
@@ -1114,9 +1118,7 @@ impl ExternalCalculationRunner {
             UPDATE_FORM_RECORDS_MAX_CONCURRENCY
         );
         for batch_idx in 0..batch_count {
-            let split_at = updates
-                .len()
-                .saturating_sub(UPDATE_FORM_RECORDS_BATCH_SIZE);
+            let split_at = updates.len().saturating_sub(UPDATE_FORM_RECORDS_BATCH_SIZE);
             let batch = updates.split_off(split_at);
             self.transport
                 .update_form_records(UpdateFormRecordsDto { changes: batch })

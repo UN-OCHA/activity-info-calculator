@@ -2,13 +2,25 @@
 //! for each database id argument.
 
 use aic_core::{ExternalCalculationRunner, ReqwestTransport};
-use openapi_activityinfo::apis::{configuration::Configuration, ApiClient};
 use anyhow::Result;
+use clap::Parser;
 use dotenvy::dotenv;
+use openapi_activityinfo::apis::{configuration::Configuration, ApiClient};
 use std::sync::Arc;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-/// Parses database ids from argv, processes them in order, exiting with code 2 when none are given.
+#[derive(Parser, Debug)]
+#[command(version, about, long_about = None)]
+struct Args {
+    /// ActivityInfo database IDs to process
+    db_ids: Vec<String>,
+
+    /// Calculation order index to resume calculations from
+    #[arg(long, default_value_t = 0)]
+    init_calcorder: usize,
+}
+
+/// Parses flags and database ids, processes them in order, exiting with code 2 when none are given.
 #[tokio::main]
 async fn main() -> Result<()> {
     // Load variables from .env into std::env
@@ -22,17 +34,16 @@ async fn main() -> Result<()> {
         .with(filter)
         .init();
 
-    let db_ids: Vec<String> = std::env::args().skip(1).collect();
-    if db_ids.is_empty() {
+    // Parse arguments from the command line input
+    let args = Args::parse();
+
+    if args.db_ids.is_empty() {
         eprintln!("usage: aic <database_id>...");
         eprintln!("  Run external calculations for each ActivityInfo database, in order.");
         std::process::exit(2);
     }
 
-    tracing::info!(
-        "aic is starting for {} database(s)",
-        db_ids.len()
-    );
+    tracing::info!("aic is starting for {} database(s)", args.db_ids.len());
 
     // Construct the ActivityInfo client with the API_TOKEN environment variable
     let mut api_config = Configuration::default();
@@ -44,10 +55,10 @@ async fn main() -> Result<()> {
         api_config,
     ));
 
-    for db_id in &db_ids {
+    for db_id in &args.db_ids {
         tracing::info!("processing database {}", db_id);
         let mut runner = ExternalCalculationRunner::new(db_id.as_str(), transport.clone()).await?;
-        runner.run().await?;
+        runner.run(args.init_calcorder).await?;
     }
 
     Ok(())

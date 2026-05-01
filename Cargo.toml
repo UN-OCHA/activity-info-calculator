@@ -1,4 +1,4 @@
 [workspace]
 resolver = "2"
-members = ["crates/aic", "crates/aic_core", "crates/aic_cfw", "crates/aic_scheduler"]
+members = ["crates/aic", "crates/aic_core", "crates/aic_dbg"]
 default-members = ["crates/aic"]
