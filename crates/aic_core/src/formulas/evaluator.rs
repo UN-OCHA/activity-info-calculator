@@ -162,6 +162,16 @@ fn eval_function(
             evaluate_node(&args[0], resolver)?,
             Value::Number(_)
         ))),
+        "SEARCH" => {
+            let needle = as_string(&evaluate_node(&args[0], resolver)?);
+            let haystack = as_string(&evaluate_node(&args[1], resolver)?);
+            let start_index = if args.len() == 3 {
+                number(&evaluate_node(&args[2], resolver)?)
+            } else {
+                1.0
+            };
+            Ok(search_in_text(&needle, &haystack, start_index))
+        }
         "SUM" => {
             let mut total = 0.0;
             for arg in args {
@@ -252,6 +262,13 @@ fn function_specs() -> &'static HashMap<&'static str, FunctionSpec> {
                 },
             ),
             (
+                "SEARCH",
+                FunctionSpec {
+                    min_args: 2,
+                    max_args: 3,
+                },
+            ),
+            (
                 "SUM",
                 FunctionSpec {
                     min_args: 1,
@@ -330,4 +347,38 @@ fn equal(left: &Value, right: &Value) -> bool {
         (Value::String(a), Value::String(b)) => a == b,
         _ => as_string(left) == as_string(right),
     }
+}
+
+fn search_in_text(substring: &str, string: &str, start_index: f64) -> Value {
+    let total_chars = string.chars().count();
+    let start = if start_index.is_finite() {
+        start_index.floor().max(1.0) as usize
+    } else {
+        1
+    };
+    if start > total_chars + 1 {
+        return Value::Null;
+    }
+
+    let start_byte = if start <= 1 {
+        0
+    } else {
+        string
+            .char_indices()
+            .nth(start - 1)
+            .map_or(string.len(), |(idx, _)| idx)
+    };
+    let haystack_slice = &string[start_byte..];
+    if substring.is_empty() {
+        return Value::Number(start as f64);
+    }
+
+    let needle_lower = substring.to_lowercase();
+    let haystack_lower = haystack_slice.to_lowercase();
+    let Some(found_byte) = haystack_lower.find(&needle_lower) else {
+        return Value::Null;
+    };
+
+    let offset_chars = haystack_lower[..found_byte].chars().count();
+    Value::Number((start + offset_chars) as f64)
 }

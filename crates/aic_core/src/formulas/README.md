@@ -155,6 +155,14 @@ Function names are case-insensitive at parse time (normalized to uppercase for d
 - Arity: 1
 - Returns `true` only when runtime type is `Number`
 
+### `SEARCH(substring, string[, start_index])`
+
+- Arity: 2 or 3
+- Returns one-based position of first `substring` match in `string`
+- Matching is case-insensitive
+- `start_index` (if provided) is one-based and clamps to at least `1`
+- Returns `Null` when no match is found
+
 ### `NOT(value)`
 
 - Arity: 1

@@ -150,6 +150,24 @@ fn core_functions_work() {
 }
 
 #[test]
+fn search_is_case_insensitive_and_returns_one_based_position() {
+    let result = eval_with_data("SEARCH(\"security\", COMMENTS)", json!({"COMMENTS": "SeCurITY risk"}), json!({}));
+    assert_eq!(result, Value::Number(1.0));
+}
+
+#[test]
+fn search_returns_blank_when_substring_not_found() {
+    let result = eval_with_data("SEARCH(\"danger\", COMMENTS)", json!({"COMMENTS": "all good"}), json!({}));
+    assert_eq!(result, Value::Null);
+}
+
+#[test]
+fn search_respects_optional_start_index() {
+    let result = eval_with_data("SEARCH(\"ana\", \"bananas\", 3)", json!({}), json!({}));
+    assert_eq!(result, Value::Number(4.0));
+}
+
+#[test]
 fn json_resolver_lookup_scans_foreign_records() {
     let mut foreign = AHashMap::new();
     foreign.insert(

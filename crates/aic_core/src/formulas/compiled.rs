@@ -108,8 +108,17 @@ fn compile_expr(expr: Expr) -> Result<CompiledExpr, FormulaError> {
 fn is_supported_function(name: &str) -> bool {
     matches!(
         name,
-        "IF" | "COALESCE" | "ISBLANK" | "ISNUMBER" | "SUM" | "COUNT" | "CONCAT" | "LOOKUP"
-            | "AGGREGATE" | "MOSAIC"
+        "IF"
+            | "COALESCE"
+            | "ISBLANK"
+            | "ISNUMBER"
+            | "SEARCH"
+            | "SUM"
+            | "COUNT"
+            | "CONCAT"
+            | "LOOKUP"
+            | "AGGREGATE"
+            | "MOSAIC"
     )
 }
 
