@@ -27,7 +27,7 @@ use std::time::Instant;
 
 const CALCULATION_FORMULAS_FORM_PREFIX: &str = "0.3.4";
 const USE_QUERY_ROWS_FETCH: bool = true;
-const UPDATE_FORM_RECORDS_BATCH_SIZE: usize = 200;
+const UPDATE_FORM_RECORDS_BATCH_SIZE: usize = 300;
 const UPDATE_FORM_RECORDS_MAX_CONCURRENCY: usize = 2;
 
 /* ---------- Models ---------- */
@@ -463,7 +463,7 @@ impl ExternalCalculationRunner {
                 };
 
                 if !is_truthy {
-                    return None; // This is your 'continue'
+                    return None;
                 }
 
                 // 2. Evaluate the formula
