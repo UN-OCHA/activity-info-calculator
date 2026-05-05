@@ -6,6 +6,5 @@ extern crate serde;
 extern crate serde_json;
 extern crate url;
 
-pub mod models;
-#[cfg(feature = "client")]
 pub mod apis;
+pub mod models;

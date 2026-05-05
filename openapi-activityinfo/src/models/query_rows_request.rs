@@ -13,30 +13,38 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QueryRowsRequest {
-    #[serde(rename = "rowSources", skip_serializing_if = "Option::is_none")]
-    pub row_sources: Option<Vec<models::QueryRowsRowSource>>,
-    #[serde(rename = "formId", default, with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
-    pub form_id: Option<Option<String>>,
+    /// Exactly one RowSource is required.
+    #[serde(rename = "rowSources")]
+    pub row_sources: Vec<models::QuerySource>,
+    /// CUID of the root form to query. This is deprecated in favour of rowSources
+    #[serde(rename = "formId", skip_serializing_if = "Option::is_none")]
+    pub form_id: Option<String>,
+    /// The list of columns to retrieve
     #[serde(rename = "columns")]
-    pub columns: Vec<models::QueryRowsColumn>,
-    #[serde(rename = "filter", default, with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
-    pub filter: Option<Option<String>>,
+    pub columns: Vec<models::QueryColumn>,
+    /// A boolean-valued ActivityInfo formula to filter the records included in this query. Resulting rows must match both the filter formula, if provided, and all the provided filterSets. Filter sets are more efficient than formulas when you have a large number of values.
+    #[serde(rename = "filter", skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// Set-based filters to apply to records returned by the query, each of which is a pair of a formula and a set of values to include. Resulting rows must match both the filter formula, if provided, and all the provided filterSets. Filter sets are more efficient than formulas when you have a large number of values.
     #[serde(rename = "filterSets", skip_serializing_if = "Option::is_none")]
-    pub filter_sets: Option<Vec<models::QueryRowsFilterSet>>,
+    pub filter_sets: Option<Vec<models::QueryFilterSet>>,
+    /// Sort instructions specified with a formula and a direction. Only one sort instruction can be specified, so sorting on multiple columns must be done with a single formula expression.
     #[serde(rename = "sort", skip_serializing_if = "Option::is_none")]
-    pub sort: Option<Vec<models::QueryRowsSort>>,
-    #[serde(rename = "truncateStrings", default, with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
-    pub truncate_strings: Option<Option<bool>>,
-    #[serde(rename = "validation", default, with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
-    pub validation: Option<Option<std::collections::HashMap<String, serde_json::Value>>>,
-    #[serde(rename = "drafts", default, with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
-    pub drafts: Option<Option<String>>,
+    pub sort: Option<Vec<models::QuerySort>>,
+    #[serde(rename = "truncateStrings", skip_serializing_if = "Option::is_none")]
+    pub truncate_strings: Option<bool>,
+    #[serde(rename = "validation", skip_serializing_if = "Option::is_none")]
+    pub validation: Option<std::collections::HashMap<String, serde_json::Value>>,
+    #[serde(rename = "drafts", skip_serializing_if = "Option::is_none")]
+    pub drafts: Option<String>,
+    #[serde(rename = "tags", skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
 }
 
 impl QueryRowsRequest {
-    pub fn new(columns: Vec<models::QueryRowsColumn>) -> QueryRowsRequest {
+    pub fn new(row_sources: Vec<models::QuerySource>, columns: Vec<models::QueryColumn>) -> QueryRowsRequest {
         QueryRowsRequest {
-            row_sources: None,
+            row_sources,
             form_id: None,
             columns,
             filter: None,
@@ -45,6 +53,7 @@ impl QueryRowsRequest {
             truncate_strings: None,
             validation: None,
             drafts: None,
+            tags: None,
         }
     }
 }

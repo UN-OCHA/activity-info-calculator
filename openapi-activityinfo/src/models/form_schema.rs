@@ -13,30 +13,37 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FormSchema {
+    /// The immutable CUID for this form. Must be globally unique within an ActivityInfo server
     #[serde(rename = "id")]
     pub id: String,
-    #[serde(rename = "schemaVersion")]
-    pub schema_version: i32,
-    #[serde(rename = "databaseId")]
-    pub database_id: String,
-    #[serde(rename = "parentFormId", default, with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
-    pub parent_form_id: Option<Option<String>>,
+    /// A human-readable label for this form
     #[serde(rename = "label")]
     pub label: String,
-    #[serde(rename = "recordLabelFieldId", default, with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
-    pub record_label_field_id: Option<Option<String>>,
+    /// A monotonically increasing version number of this schema assigned by the server upon updates
+    #[serde(rename = "schemaVersion")]
+    pub schema_version: i32,
+    /// The id of the database to which this form belongs
+    #[serde(rename = "databaseId")]
+    pub database_id: String,
+    /// The id of this form's parent, if this form is a subform. Note that subforms can only be created by adding a subform field to the parent form.
+    #[serde(rename = "parentFormId", skip_serializing_if = "Option::is_none")]
+    pub parent_form_id: Option<String>,
+    /// 
+    #[serde(rename = "recordLabelFieldId", skip_serializing_if = "Option::is_none")]
+    pub record_label_field_id: Option<String>,
+    /// This form's fields, section headers, and other elements.
     #[serde(rename = "elements")]
-    pub elements: Vec<models::SchemaFieldDto>,
+    pub elements: Vec<models::FormSchemaElement>,
 }
 
 impl FormSchema {
-    pub fn new(id: String, schema_version: i32, database_id: String, label: String, elements: Vec<models::SchemaFieldDto>) -> FormSchema {
+    pub fn new(id: String, label: String, schema_version: i32, database_id: String, elements: Vec<models::FormSchemaElement>) -> FormSchema {
         FormSchema {
             id,
+            label,
             schema_version,
             database_id,
             parent_form_id: None,
-            label,
             record_label_field_id: None,
             elements,
         }

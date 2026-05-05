@@ -13,30 +13,50 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UserPreflightResponse {
-    #[serde(rename = "userId", default, with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<Option<String>>,
+    #[serde(rename = "userId", skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
     #[serde(rename = "activationStatus")]
-    pub activation_status: String,
-    #[serde(rename = "name")]
-    pub name: String,
+    pub activation_status: ActivationStatus,
+    #[serde(rename = "name", skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(rename = "addedToDatabase")]
     pub added_to_database: bool,
     #[serde(rename = "validEmail")]
     pub valid_email: bool,
-    #[serde(rename = "localizedErrorMessage", default, with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
-    pub localized_error_message: Option<Option<String>>,
+    #[serde(rename = "localizedErrorMessage", skip_serializing_if = "Option::is_none")]
+    pub localized_error_message: Option<String>,
 }
 
 impl UserPreflightResponse {
-    pub fn new(activation_status: String, name: String, added_to_database: bool, valid_email: bool) -> UserPreflightResponse {
+    pub fn new(activation_status: ActivationStatus, added_to_database: bool, valid_email: bool) -> UserPreflightResponse {
         UserPreflightResponse {
             user_id: None,
             activation_status,
-            name,
+            name: None,
             added_to_database,
             valid_email,
             localized_error_message: None,
         }
+    }
+}
+/// 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+pub enum ActivationStatus {
+    #[serde(rename = "NO_ACCOUNT")]
+    NoAccount,
+    #[serde(rename = "PENDING")]
+    Pending,
+    #[serde(rename = "ACTIVE")]
+    Active,
+    #[serde(rename = "INACTIVE")]
+    Inactive,
+    #[serde(rename = "CLOSED")]
+    Closed,
+}
+
+impl Default for ActivationStatus {
+    fn default() -> ActivationStatus {
+        Self::NoAccount
     }
 }
 

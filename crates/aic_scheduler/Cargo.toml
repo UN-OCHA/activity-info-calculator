@@ -1,0 +1,17 @@
+[package]
+name = "aic_scheduler"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+clap = { version = "4.6.1", features = ["derive"] }
+dotenvy = "0.15.7"
+rusqlite = { version = "0.39.0", features = ["bundled"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_yaml = "0.9.34"
+tokio = { version = "1.52.2", features = ["full"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+openapi-activityinfo = { path = "../../openapi-activityinfo" }
+aic_core = { path = "../aic_core" }
+serde_json = "1.0.149"

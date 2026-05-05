@@ -13,14 +13,15 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FormTree {
+    /// The id of the requested form
     #[serde(rename = "root")]
     pub root: String,
     #[serde(rename = "forms")]
-    pub forms: std::collections::HashMap<String, models::FormTreeEntry>,
+    pub forms: std::collections::HashMap<String, models::Form>,
 }
 
 impl FormTree {
-    pub fn new(root: String, forms: std::collections::HashMap<String, models::FormTreeEntry>) -> FormTree {
+    pub fn new(root: String, forms: std::collections::HashMap<String, models::Form>) -> FormTree {
         FormTree {
             root,
             forms,

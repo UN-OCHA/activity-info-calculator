@@ -13,20 +13,43 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DatabaseRole {
+    /// This role's id
     #[serde(rename = "id")]
     pub id: String,
+    /// This role's human-readable label
+    #[serde(rename = "label")]
+    pub label: String,
+    /// Permissions granted this role. Applicable for legacy roles, for grant based roles it will be limited to permissions that are NOT related to resources, like MANAGE_USERS, MANAGE_ROLES
+    #[serde(rename = "permissions", skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<Vec<models::Permission>>,
+    /// Parameters defined for this role. Parameters can be referenced in filtering formulas.
     #[serde(rename = "parameters", skip_serializing_if = "Option::is_none")]
-    pub parameters: Option<std::collections::HashMap<String, serde_json::Value>>,
-    #[serde(rename = "resources", skip_serializing_if = "Option::is_none")]
-    pub resources: Option<Vec<serde_json::Value>>,
+    pub parameters: Option<Vec<models::DatabaseRoleParameter>>,
+    /// Pre-defined filters. Role filters allow other users to choose filters for permissions without having to write formulas themselves. -- NOTEWORTHY - only used by legacy roles
+    #[serde(rename = "filters", skip_serializing_if = "Option::is_none")]
+    pub filters: Option<Vec<models::DatabaseRoleFilter>>,
+    /// 
+    #[serde(rename = "grants", skip_serializing_if = "Option::is_none")]
+    pub grants: Option<Vec<models::Grant>>,
+    /// 
+    #[serde(rename = "version", skip_serializing_if = "Option::is_none")]
+    pub version: Option<i32>,
+    /// 
+    #[serde(rename = "grantBased", skip_serializing_if = "Option::is_none")]
+    pub grant_based: Option<bool>,
 }
 
 impl DatabaseRole {
-    pub fn new(id: String) -> DatabaseRole {
+    pub fn new(id: String, label: String) -> DatabaseRole {
         DatabaseRole {
             id,
+            label,
+            permissions: None,
             parameters: None,
-            resources: None,
+            filters: None,
+            grants: None,
+            version: None,
+            grant_based: None,
         }
     }
 }

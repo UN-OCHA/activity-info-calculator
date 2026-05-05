@@ -13,20 +13,89 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Database {
+    /// This database's id
     #[serde(rename = "databaseId")]
     pub database_id: String,
+    /// The id of the requesting user. The contents of the tree depends on the permissions of the requesting user.
+    #[serde(rename = "userId")]
+    pub user_id: String,
+    /// The monotonically-increasing version of the database tree. The version number is incremented whenever a change is made that affects the database tree.
+    #[serde(rename = "version")]
+    pub version: String,
+    /// This database's human-readable label.
     #[serde(rename = "label")]
     pub label: String,
-    #[serde(rename = "description", default, with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
-    pub description: Option<Option<String>>,
+    #[serde(rename = "description", skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(rename = "ownerRef")]
+    pub owner_ref: Box<models::UserRef>,
+    /// Current database language
+    #[serde(rename = "language", skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// Original database language
+    #[serde(rename = "originalLanguage", skip_serializing_if = "Option::is_none")]
+    pub original_language: Option<String>,
+    /// The list of languages that have been defined for this database, including the original language, if set, and any translations.
+    #[serde(rename = "languages", skip_serializing_if = "Option::is_none")]
+    pub languages: Option<Vec<String>>,
+    /// True if this database is suspended for billing reasons
+    #[serde(rename = "suspended")]
+    pub suspended: bool,
+    /// The requesting user's assigned role in this database.
+    #[serde(rename = "role")]
+    pub role: Box<models::UserRole>,
+    /// The roles that have been defined for this database.
+    #[serde(rename = "roles")]
+    pub roles: Vec<models::DatabaseRole>,
+    /// 
+    #[serde(rename = "storage")]
+    pub storage: String,
+    /// True if this database has been published as a template.
+    #[serde(rename = "publishedTemplate")]
+    pub published_template: bool,
+    /// The security categories that have been defined for this database.
+    #[serde(rename = "securityCategories")]
+    pub security_categories: Vec<models::SecurityCategory>,
+    /// The set of resources (folders, forms, and subforms) that belong to this database.
+    #[serde(rename = "resources")]
+    pub resources: Vec<models::DatabaseResource>,
+    /// The record locks that have been defined on this database.
+    #[serde(rename = "locks", skip_serializing_if = "Option::is_none")]
+    pub locks: Option<Vec<models::DatabaseLock>>,
+    /// The direct (non-role) permission grants that have been made to the requesting user for this database.
+    #[serde(rename = "grants", skip_serializing_if = "Option::is_none")]
+    pub grants: Option<Vec<models::Grant>>,
+    /// 
+    #[serde(rename = "billingAccountId")]
+    pub billing_account_id: i32,
+    /// The billing plan name under which this database falls. The billing plan can have an affect on which features are avialable within this database.
+    #[serde(rename = "billingPlan")]
+    pub billing_plan: String,
 }
 
 impl Database {
-    pub fn new(database_id: String, label: String) -> Database {
+    pub fn new(database_id: String, user_id: String, version: String, label: String, owner_ref: models::UserRef, suspended: bool, role: models::UserRole, roles: Vec<models::DatabaseRole>, storage: String, published_template: bool, security_categories: Vec<models::SecurityCategory>, resources: Vec<models::DatabaseResource>, billing_account_id: i32, billing_plan: String) -> Database {
         Database {
             database_id,
+            user_id,
+            version,
             label,
             description: None,
+            owner_ref: Box::new(owner_ref),
+            language: None,
+            original_language: None,
+            languages: None,
+            suspended,
+            role: Box::new(role),
+            roles,
+            storage,
+            published_template,
+            security_categories,
+            resources,
+            locks: None,
+            grants: None,
+            billing_account_id,
+            billing_plan,
         }
     }
 }

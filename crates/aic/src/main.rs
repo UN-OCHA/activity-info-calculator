@@ -6,6 +6,7 @@ use anyhow::Result;
 use clap::Parser;
 use dotenvy::dotenv;
 use openapi_activityinfo::apis::{configuration::Configuration, ApiClient};
+use serde::Serialize;
 use std::sync::Arc;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -25,6 +26,16 @@ struct Args {
     /// Calculation order index to resume calculations from
     #[arg(long, default_value_t = 0)]
     init_calcorder: usize,
+
+    /// Wait for batch import jobs to complete before exiting
+    #[arg(long, default_value_t = false)]
+    wait_for_batch_jobs: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct EnqueuedJobOutput<'a> {
+    db_id: &'a str,
+    job_id: &'a str,
 }
 
 /// Parses flags and database ids, processes them in order, exiting with code 2 when none are given.
@@ -56,20 +67,34 @@ async fn main() -> Result<()> {
     let mut api_config = Configuration::default();
     api_config.bearer_access_token =
         Some(std::env::var("API_TOKEN").expect("Missing API_TOKEN env var"));
-    if let Some(base_url) = env_opt("AIC_BASE_URL").or_else(|| env_opt("API_BASE_URL")) {
+    if let Some(base_url) = env_opt("AIC_BASE_URL") {
         api_config.base_path = format!("{}/resources", base_url.trim_end_matches('/'));
     }
-    tracing::info!("using ActivityInfo API base path {}", api_config.base_path);
     let api_config = Arc::new(api_config);
-    let transport = Arc::new(ReqwestTransport::new(
-        Arc::new(ApiClient::new(api_config.clone())),
-        api_config,
-    ));
+    let transport = Arc::new(
+        ReqwestTransport::new(Arc::new(ApiClient::new(api_config.clone())), api_config)
+            .with_wait_for_batch_jobs(args.wait_for_batch_jobs),
+    );
 
     for db_id in &args.db_ids {
         tracing::info!("processing database {}", db_id);
         let mut runner = ExternalCalculationRunner::new(db_id.as_str(), transport.clone()).await?;
-        runner.run(args.init_calcorder).await?;
+        let run_result = runner.run(args.init_calcorder).await?;
+        if !run_result.enqueued_job_ids.is_empty() {
+            tracing::info!(
+                "enqueued {} batch job(s) for {}: {}",
+                run_result.enqueued_job_ids.len(),
+                db_id,
+                run_result.enqueued_job_ids.join(",")
+            );
+            for job_id in &run_result.enqueued_job_ids {
+                let output = EnqueuedJobOutput {
+                    db_id: db_id.as_str(),
+                    job_id: job_id.as_str(),
+                };
+                println!("{}", serde_json::to_string(&output)?);
+            }
+        }
     }
 
     Ok(())

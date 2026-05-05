@@ -11,24 +11,30 @@
 use crate::models;
 use serde::{Deserialize, Serialize};
 
+/// Grant : A set of permissions for a single database resource (database, folder, form, subform) that is either associated with a role or given directly to a user.
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Grant {
+    /// the database, folder, form or subform being granted access to.
     #[serde(rename = "resourceId")]
     pub resource_id: String,
-    #[serde(rename = "optional", skip_serializing_if = "Option::is_none")]
-    pub optional: Option<bool>,
-    #[serde(rename = "operations", skip_serializing_if = "Option::is_none")]
-    pub operations: Option<Vec<models::FilteredPermission>>,
+    /// An optional resource is granted selectively to individual users assigned to a role.
+    #[serde(rename = "optional")]
+    pub optional: bool,
+    /// The set of operations (add/edit/delete etc.) and their record-level conditions permitted on this resource
+    #[serde(rename = "operations")]
+    pub operations: Vec<models::Permission>,
+    /// The set of field-level conditions applied to this resource
     #[serde(rename = "conditions", skip_serializing_if = "Option::is_none")]
-    pub conditions: Option<Vec<serde_json::Value>>,
+    pub conditions: Option<Vec<models::FieldCondition>>,
 }
 
 impl Grant {
-    pub fn new(resource_id: String) -> Grant {
+    /// A set of permissions for a single database resource (database, folder, form, subform) that is either associated with a role or given directly to a user.
+    pub fn new(resource_id: String, optional: bool, operations: Vec<models::Permission>) -> Grant {
         Grant {
             resource_id,
-            optional: None,
-            operations: None,
+            optional,
+            operations,
             conditions: None,
         }
     }

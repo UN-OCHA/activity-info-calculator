@@ -1,14 +1,14 @@
 //! [`ActivityInfoTransport`] via the generated OpenAPI `reqwest` client.
 
-use super::transport::ActivityInfoTransport;
+use super::transport::{ActivityInfoTransport, UpdateFormRecordsOutcome};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use openapi_activityinfo::apis::configuration::Configuration;
 use openapi_activityinfo::apis::{Api, ApiClient};
 use openapi_activityinfo::models::{
-    DatabaseTree, QueryRowsRequest, RecordUpdateDto, UpdateFormRecordsDto,
+    AuditDatabaseRequest, Database, DatabaseAudit, JobRequest, JobStatus, QueryRowsRequest, RecordUpdateChange,
+    RecordUpdateRequest, StageImportResponse,
 };
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,7 +16,7 @@ use std::time::Duration;
 const IMPORT_JOB_FORMAT_HEADER: &str = "LINE DELIMITED JSON RECORDS";
 const IMPORT_JOB_POLL_INTERVAL_MS: u64 = 5_000;
 const IMPORT_JOB_MAX_POLLS: usize = 120;
-const USE_IMPORT_RECORDS_JOB: bool = true;
+const IMPORT_JOB_RECORD_THRESHOLD: usize = 200;
 const UPDATE_FORM_RECORDS_BATCH_SIZE: usize = 300;
 const UPDATE_FORM_RECORDS_MAX_CONCURRENCY: usize = 2;
 
@@ -24,6 +24,7 @@ const UPDATE_FORM_RECORDS_MAX_CONCURRENCY: usize = 2;
 pub struct ReqwestTransport {
     inner: Arc<ApiClient>,
     configuration: Arc<Configuration>,
+    wait_for_batch_jobs: bool,
 }
 
 impl ReqwestTransport {
@@ -32,65 +33,87 @@ impl ReqwestTransport {
         Self {
             inner,
             configuration,
+            wait_for_batch_jobs: false,
         }
+    }
+
+    pub fn with_wait_for_batch_jobs(mut self, wait_for_batch_jobs: bool) -> Self {
+        self.wait_for_batch_jobs = wait_for_batch_jobs;
+        self
     }
 }
 
 #[async_trait(?Send)]
 impl ActivityInfoTransport for ReqwestTransport {
-    async fn get_database_tree(&self, database_id: &str) -> Result<DatabaseTree> {
+    async fn get_database_tree(&self, database_id: &str) -> Result<Database> {
         self.inner
             .default_api()
-            .get_database_tree_get(database_id)
+            .get_database_tree(database_id)
             .await
             .map_err(|e| anyhow::anyhow!("get_database_tree: {e:?}"))
     }
 
     async fn get_form_records(&self, form_id: &str) -> Result<Vec<serde_json::Value>> {
-        self.inner
+        let rows = self
+            .inner
             .default_api()
-            .get_form_get(form_id)
+            .get_form_records(form_id)
             .await
-            .map_err(|e| anyhow::anyhow!("get_form: {e:?}"))
+            .map_err(|e| anyhow::anyhow!("get_form_records: {e:?}"))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| serde_json::Value::Object(row.into_iter().collect()))
+            .collect())
     }
 
     async fn query_rows(&self, request: QueryRowsRequest) -> Result<Vec<serde_json::Value>> {
-        let url = format!("{}/query/rows", self.configuration.base_path);
-        let mut req = self
-            .configuration
-            .client
-            .post(url)
-            .header("content-type", "application/json");
-
-        if let Some(user_agent) = &self.configuration.user_agent {
-            req = req.header("user-agent", user_agent.as_str());
-        }
-        if let Some(token) = &self.configuration.bearer_access_token {
-            req = req.header("authorization", format!("Bearer {token}"));
-        }
-
-        req.json(&request)
-            .send()
+        let rows = self
+            .inner
+            .default_api()
+            .query_rows(request)
             .await
-            .context("query_rows request failed")?
-            .error_for_status()
-            .context("query_rows returned non-success status")?
-            .json::<Vec<serde_json::Value>>()
-            .await
-            .context("query_rows JSON decode failed")
+            .map_err(|e| anyhow::anyhow!("query_rows: {e:?}"))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| serde_json::Value::Object(row.into_iter().collect()))
+            .collect())
     }
 
-    async fn update_form_records(&self, dto: UpdateFormRecordsDto) -> Result<()> {
-        if USE_IMPORT_RECORDS_JOB {
+    async fn update_form_records(&self, dto: RecordUpdateRequest) -> Result<UpdateFormRecordsOutcome> {
+        if dto.changes.len() >= IMPORT_JOB_RECORD_THRESHOLD {
             return self.update_form_records_via_job(dto).await;
         }
 
-        self.update_form_records_legacy_batched(dto).await
+        self.update_form_records_legacy_batched(dto).await?;
+        Ok(UpdateFormRecordsOutcome::Completed)
+    }
+
+    async fn audit_database(
+        &self,
+        database_id: &str,
+        request: AuditDatabaseRequest,
+    ) -> Result<DatabaseAudit> {
+        self.inner
+            .default_api()
+            .audit_database(database_id, Some(request))
+            .await
+            .map_err(|e| anyhow::anyhow!("audit_database: {e:?}"))
+    }
+
+    async fn get_job_status(&self, job_id: &str) -> Result<JobStatus> {
+        self.inner
+            .default_api()
+            .get_job_status(job_id)
+            .await
+            .map_err(|e| anyhow::anyhow!("get_job_status: {e:?}"))
     }
 }
 
 impl ReqwestTransport {
-    async fn update_form_records_legacy_batched(&self, mut dto: UpdateFormRecordsDto) -> Result<()> {
+    async fn update_form_records_legacy_batched(
+        &self,
+        mut dto: RecordUpdateRequest,
+    ) -> Result<()> {
         let updates_count = dto.changes.len();
         if updates_count == 0 {
             return Ok(());
@@ -104,79 +127,35 @@ impl ReqwestTransport {
         );
 
         for batch_idx in 0..batch_count {
-            let split_at = dto.changes.len().saturating_sub(UPDATE_FORM_RECORDS_BATCH_SIZE);
+            let split_at = dto
+                .changes
+                .len()
+                .saturating_sub(UPDATE_FORM_RECORDS_BATCH_SIZE);
             let batch = dto.changes.split_off(split_at);
-            self.post_update_form_records(UpdateFormRecordsDto { changes: batch })
+            self.post_update_form_records(RecordUpdateRequest::new(batch))
                 .await
-                .with_context(|| format!("failed legacy update_form_records batch {}", batch_idx + 1))?;
+                .with_context(|| {
+                    format!("failed legacy update_form_records batch {}", batch_idx + 1)
+                })?;
         }
 
         Ok(())
     }
 
-    async fn post_update_form_records(&self, dto: UpdateFormRecordsDto) -> Result<()> {
-        let url = format!("{}/update", self.configuration.base_path);
-        let mut request = self
-            .configuration
-            .client
-            .post(url)
-            .header("content-type", "application/json");
-
-        if let Some(user_agent) = &self.configuration.user_agent {
-            request = request.header("user-agent", user_agent.as_str());
-        }
-        if let Some(token) = &self.configuration.bearer_access_token {
-            request = request.header("authorization", format!("Bearer {token}"));
-        }
-
-        request
-            .json(&dto)
-            .send()
+    async fn post_update_form_records(&self, dto: RecordUpdateRequest) -> Result<()> {
+        self.inner
+            .default_api()
+            .update_form_records(Some(dto))
             .await
-            .context("update_form_records request failed")?
-            .error_for_status()
-            .map(|_| ())
-            .context("failed to push record updates to ActivityInfo")
+            .map_err(|e| anyhow::anyhow!("update_form_records: {e:?}"))
     }
-}
 
-#[derive(Debug, Deserialize)]
-struct StageImportResponse {
-    #[serde(rename = "uploadUrl")]
-    upload_url: String,
-    #[serde(rename = "importId")]
-    import_id: String,
-}
-
-#[derive(Debug, Serialize)]
-struct StartJobRequest<'a> {
-    #[serde(rename = "type")]
-    kind: &'a str,
-    descriptor: StartImportRecordsDescriptor<'a>,
-}
-
-#[derive(Debug, Serialize)]
-struct StartImportRecordsDescriptor<'a> {
-    #[serde(rename = "formId")]
-    form_id: &'a str,
-    #[serde(rename = "importId")]
-    import_id: &'a str,
-}
-
-#[derive(Debug, Deserialize)]
-struct JobStatusResponse {
-    id: String,
-    state: String,
-    #[serde(default)]
-    result: Option<serde_json::Value>,
-    #[serde(default)]
-    error: Option<serde_json::Value>,
-}
-
-impl ReqwestTransport {
-    async fn update_form_records_via_job(&self, dto: UpdateFormRecordsDto) -> Result<()> {
+    async fn update_form_records_via_job(
+        &self,
+        dto: RecordUpdateRequest,
+    ) -> Result<UpdateFormRecordsOutcome> {
         if dto.changes.is_empty() {
-            return Ok(());
+            return Ok(UpdateFormRecordsOutcome::Completed);
         }
 
         let form_id = dto.changes[0].form_id.clone();
@@ -198,29 +177,20 @@ impl ReqwestTransport {
         let job_id = self
             .start_import_records_job(form_id.as_str(), stage_response.import_id.as_str())
             .await?;
-        self.poll_job_until_completion(job_id.as_str()).await
+        if self.wait_for_batch_jobs {
+            self.poll_job_until_completion(job_id.as_str()).await?;
+            Ok(UpdateFormRecordsOutcome::Completed)
+        } else {
+            Ok(UpdateFormRecordsOutcome::EnqueuedJob { job_id })
+        }
     }
 
     async fn stage_import(&self) -> Result<StageImportResponse> {
-        let url = format!("{}/imports/stage/direct", self.configuration.base_path);
-        let mut request = self.configuration.client.post(url);
-        if let Some(user_agent) = &self.configuration.user_agent {
-            request = request.header("user-agent", user_agent.as_str());
-        }
-        if let Some(token) = &self.configuration.bearer_access_token {
-            request = request.header("authorization", format!("Bearer {token}"));
-        }
-        request = request.header("content-type", "application/json");
-        request
-            .body("{}")
-            .send()
+        self.inner
+            .default_api()
+            .stage_import_direct()
             .await
-            .context("imports/stage request failed")?
-            .error_for_status()
-            .context("imports/stage returned non-success status")?
-            .json::<StageImportResponse>()
-            .await
-            .context("imports/stage JSON decode failed")
+            .map_err(|e| anyhow::anyhow!("stage_import_direct: {e:?}"))
     }
 
     async fn upload_staged_import(&self, upload_url: &str, payload: String) -> Result<()> {
@@ -258,73 +228,59 @@ impl ReqwestTransport {
     }
 
     async fn start_import_records_job(&self, form_id: &str, import_id: &str) -> Result<String> {
-        let url = format!("{}/jobs", self.configuration.base_path);
-        let request = StartJobRequest {
-            kind: "importRecords",
-            descriptor: StartImportRecordsDescriptor { form_id, import_id },
-        };
-        let mut request_builder = self
-            .configuration
-            .client
-            .post(url)
-            .header("content-type", "application/json");
-        if let Some(user_agent) = &self.configuration.user_agent {
-            request_builder = request_builder.header("user-agent", user_agent.as_str());
-        }
-        if let Some(token) = &self.configuration.bearer_access_token {
-            request_builder = request_builder.header("authorization", format!("Bearer {token}"));
-        }
-        let response = request_builder
-            .json(&request)
-            .send()
+        let mut request = JobRequest::new();
+        request.r#type = Some("importRecords".to_string());
+        request.descriptor = Some(HashMap::from([
+            (
+                "formId".to_string(),
+                serde_json::Value::String(form_id.to_string()),
+            ),
+            (
+                "importId".to_string(),
+                serde_json::Value::String(import_id.to_string()),
+            ),
+        ]));
+        let response = self
+            .inner
+            .default_api()
+            .start_job(Some(request))
             .await
-            .context("start importRecords job request failed")?
-            .error_for_status()
-            .context("start importRecords job returned non-success status")?
-            .json::<JobStatusResponse>()
-            .await
-            .context("start importRecords job JSON decode failed")?;
-        Ok(response.id)
+            .map_err(|e| anyhow::anyhow!("start_job(importRecords): {e:?}"))?;
+        response
+            .id
+            .context("start_job(importRecords) response missing job id")
     }
 
     async fn poll_job_until_completion(&self, job_id: &str) -> Result<()> {
-        let url = format!("{}/jobs/{job_id}", self.configuration.base_path);
         let mut last_state: Option<String> = None;
         let mut last_result: Option<serde_json::Value> = None;
         let mut last_error: Option<serde_json::Value> = None;
         for _ in 0..IMPORT_JOB_MAX_POLLS {
-            let mut request = self.configuration.client.get(url.as_str());
-            if let Some(user_agent) = &self.configuration.user_agent {
-                request = request.header("user-agent", user_agent.as_str());
-            }
-            if let Some(token) = &self.configuration.bearer_access_token {
-                request = request.header("authorization", format!("Bearer {token}"));
-            }
-            let status = request
-                .send()
+            let status = self
+                .inner
+                .default_api()
+                .get_job_status(job_id)
                 .await
-                .context("get job status request failed")?
-                .error_for_status()
-                .context("get job status returned non-success status")?
-                .json::<JobStatusResponse>()
-                .await
-                .context("get job status JSON decode failed")?;
-            last_state = Some(status.state.clone());
-            last_result = status.result.clone();
-            last_error = status.error.clone();
-            let normalized_state = status.state.to_ascii_uppercase();
-            match normalized_state.as_str() {
-                "COMPLETED" => return Ok(()),
-                "FAILED" | "CANCELLED" => {
+                .map_err(|e| anyhow::anyhow!("get_job_status: {e:?}"))?;
+            let state = status.state;
+            last_state = state.map(|s| format!("{s:?}"));
+            last_result = status
+                .job_result
+                .clone()
+                .map(serde_json::to_value)
+                .transpose()?;
+            last_error = status.error.clone().map(serde_json::to_value).transpose()?;
+            match state {
+                Some(openapi_activityinfo::models::job_status::State::Completed) => return Ok(()),
+                Some(openapi_activityinfo::models::job_status::State::Failed) => {
                     anyhow::bail!(
-                        "importRecords job {} ended with state {} (error={:?}, result={:?})",
-                        status.id,
-                        status.state,
+                        "importRecords job {} ended with FAILED (error={:?}, result={:?})",
+                        status.id.unwrap_or_else(|| job_id.to_string()),
                         status.error,
-                        status.result
+                        status.job_result
                     );
                 }
-                _ => std::thread::sleep(Duration::from_millis(IMPORT_JOB_POLL_INTERVAL_MS)),
+                _ => tokio::time::sleep(Duration::from_millis(IMPORT_JOB_POLL_INTERVAL_MS)).await,
             }
         }
         anyhow::bail!(
@@ -340,14 +296,14 @@ impl ReqwestTransport {
     async fn map_changes_to_form_field_ids(
         &self,
         form_id: &str,
-        changes: &[RecordUpdateDto],
-    ) -> Result<Vec<RecordUpdateDto>> {
+        changes: &[RecordUpdateChange],
+    ) -> Result<Vec<RecordUpdateChange>> {
         let schema = self
             .inner
             .default_api()
-            .get_form_schema_get(form_id)
+            .get_form_schema(form_id)
             .await
-            .map_err(|e| anyhow::anyhow!("get_form_schema_get: {e:?}"))?;
+            .map_err(|e| anyhow::anyhow!("get_form_schema: {e:?}"))?;
 
         let mut by_id: HashMap<String, String> = HashMap::new();
         let mut by_code: HashMap<String, String> = HashMap::new();
@@ -376,7 +332,7 @@ impl ReqwestTransport {
                     })?;
                 mapped_fields.insert(resolved_id.clone(), value.clone());
             }
-            out.push(RecordUpdateDto {
+            out.push(RecordUpdateChange {
                 form_id: change.form_id.clone(),
                 record_id: change.record_id.clone(),
                 parent_record_id: change.parent_record_id.clone(),
@@ -399,7 +355,7 @@ fn base_origin(base_url: &str) -> Option<&str> {
     Some(&base_url[..host_end])
 }
 
-fn build_import_records_payload(changes: &[RecordUpdateDto]) -> Result<String> {
+fn build_import_records_payload(changes: &[RecordUpdateChange]) -> Result<String> {
     let mut fields = changes
         .iter()
         .flat_map(|change| change.fields.keys().cloned())
@@ -434,19 +390,19 @@ fn build_import_records_payload(changes: &[RecordUpdateDto]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::build_import_records_payload;
-    use openapi_activityinfo::models::RecordUpdateDto;
+    use openapi_activityinfo::models::RecordUpdateChange;
     use serde_json::json;
     use std::collections::HashMap;
 
     #[test]
     fn build_import_records_payload_includes_header_and_rows() {
         let updates = vec![
-            RecordUpdateDto::new(
+            RecordUpdateChange::new(
                 "f1".to_string(),
                 "r1".to_string(),
                 HashMap::from([("A".to_string(), json!(1)), ("B".to_string(), json!("x"))]),
             ),
-            RecordUpdateDto::new(
+            RecordUpdateChange::new(
                 "f1".to_string(),
                 "r2".to_string(),
                 HashMap::from([("A".to_string(), json!(2))]),

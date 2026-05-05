@@ -9,4 +9,4 @@ mod transport;
 
 #[cfg(feature = "reqwest-client")]
 pub use reqwest::ReqwestTransport;
-pub use transport::ActivityInfoTransport;
+pub use transport::{ActivityInfoTransport, UpdateFormRecordsOutcome};

@@ -4,7 +4,7 @@
 //! Data access goes through [`ActivityInfoTransport`] so the same logic runs on the CLI
 //! (`reqwest`) and on Cloudflare Workers (`fetch`).
 
-use crate::activityinfo::ActivityInfoTransport;
+use crate::activityinfo::{ActivityInfoTransport, UpdateFormRecordsOutcome};
 use crate::formulas::{
     evaluate_compiled, value_to_json, AggregateKey, CompiledExpr, CompiledExpression, FormulaCache,
     JsonResolver, LookupKey, PrefilterKey, Value,
@@ -15,8 +15,8 @@ use anyhow::{anyhow, Context, Result};
 use futures::future::try_join_all;
 use itertools::Itertools;
 use openapi_activityinfo::models::{
-    DatabaseTree, QueryRowsColumn, QueryRowsFilterSet, QueryRowsRequest, QueryRowsRowSource,
-    RecordUpdateDto, UpdateFormRecordsDto,
+    Database, QueryColumn, QueryFilterSet, QueryRowsRequest, QuerySource, RecordUpdateChange,
+    RecordUpdateRequest,
 };
 use parking_lot::RwLock;
 use rayon::prelude::*;
@@ -75,7 +75,7 @@ struct FormulaExecutionPlan<'a> {
     foreign_forms_requiring_rows: AHashSet<String>,
     target_required_columns: AHashSet<String>,
     foreign_required_columns: AHashMap<String, AHashSet<String>>,
-    foreign_filter_sets: AHashMap<String, Vec<QueryRowsFilterSet>>,
+    foreign_filter_sets: AHashMap<String, Vec<QueryFilterSet>>,
 }
 
 #[derive(Default)]
@@ -93,11 +93,16 @@ struct FetchCounters {
 /// multiple databases in sequence.
 pub struct ExternalCalculationRunner {
     /// Cached database tree (forms, ids, labels) for path resolution and schema lookups.
-    db_tree: DatabaseTree,
+    db_tree: Database,
     /// ActivityInfo HTTP transport (native `reqwest`, Worker `fetch`, …).
     transport: Arc<dyn ActivityInfoTransport>,
     /// Caches compiled formulas to avoid recompiling repeated expressions.
     formula_cache: FormulaCache,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct ExternalCalculationRunResult {
+    pub enqueued_job_ids: Vec<String>,
 }
 
 impl ExternalCalculationRunner {
@@ -118,7 +123,7 @@ impl ExternalCalculationRunner {
 
     /// Executes all external calculation rows for this database: grouped by target form, in
     /// configured repeat passes, with optional early stop when a repeat produces no updates.
-    pub async fn run(&mut self, init_calcorder: usize) -> Result<()> {
+    pub async fn run(&mut self, init_calcorder: usize) -> Result<ExternalCalculationRunResult> {
         let records = self.get_calculation_formula_records().await?;
         tracing::info!("retrieved {} calculation formula records", records.len());
         self.validate_formula_syntax(records.as_slice())?;
@@ -130,12 +135,15 @@ impl ExternalCalculationRunner {
             external_records.len()
         );
 
+        let mut enqueued_job_ids = Vec::new();
         for (form_label, form_records) in self.group_records_by_form(external_records) {
-            self.process_form_records(form_label.as_str(), form_records.as_slice())
+            let mut form_jobs = self
+                .process_form_records(form_label.as_str(), form_records.as_slice())
                 .await?;
+            enqueued_job_ids.append(&mut form_jobs);
         }
 
-        Ok(())
+        Ok(ExternalCalculationRunResult { enqueued_job_ids })
     }
 
     /// Preflight-compiles filter/formula text for every calculation record and surfaces rich errors.
@@ -240,7 +248,11 @@ impl ExternalCalculationRunner {
             .db_tree
             .resources
             .iter()
-            .find(|&res| res.label.starts_with(CALCULATION_FORMULAS_FORM_PREFIX))
+            .find(|&res| {
+                res.label
+                    .as_deref()
+                    .is_some_and(|label| label.starts_with(CALCULATION_FORMULAS_FORM_PREFIX))
+            })
             .with_context(|| {
                 format!(
                     "could not find form with prefix '{}' in the database tree",
@@ -266,12 +278,12 @@ impl ExternalCalculationRunner {
         &self,
         form_label: &str,
         formulas: &[&CalculationFormulaRecord],
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
         let form = self
             .db_tree
             .resources
             .iter()
-            .find(|&res| res.label == form_label)
+            .find(|&res| res.label.as_deref() == Some(form_label))
             .with_context(|| format!("could not find cached form for {}", form_label))?;
 
         let plans = self
@@ -303,6 +315,7 @@ impl ExternalCalculationRunner {
             )
             .await
             .context("failed to preload foreign form records for formula evaluation")?;
+        let mut enqueued_job_ids = Vec::new();
         for repeat_idx in 0..max_repeat {
             let repeat_start = Instant::now();
             let mut repeat_target_required_columns = plans
@@ -369,7 +382,8 @@ impl ExternalCalculationRunner {
                 repeat_updates_count += updates.len();
                 eval_us += eval_start.elapsed().as_micros();
                 let update_start = Instant::now();
-                self.apply_updates(&exec_ctx, updates).await?;
+                let mut jobs = self.apply_updates(&exec_ctx, updates).await?;
+                enqueued_job_ids.append(&mut jobs);
                 update_us += update_start.elapsed().as_micros();
             }
             let lookup_memo_entries = lookup_memo.read().len();
@@ -413,10 +427,10 @@ impl ExternalCalculationRunner {
             }
         }
 
-        Ok(())
+        Ok(enqueued_job_ids)
     }
 
-    /// Builds [`RecordUpdateDto`] values for one formula pass; skips records where the computed
+    /// Builds [`RecordUpdateChange`] values for one formula pass; skips records where the computed
     /// `*_ECALC` value equals the current field.
     fn build_updates(
         &self,
@@ -434,7 +448,7 @@ impl ExternalCalculationRunner {
         aggregate_prefilter_conditions_memo: &RwLock<
             AHashMap<usize, crate::formulas::PrefilterPlan>,
         >,
-    ) -> Result<Vec<RecordUpdateDto>> {
+    ) -> Result<Vec<RecordUpdateChange>> {
         let target = format!("{}_ECALC", exec_ctx.formula_record.field_code);
         let form_id = exec_ctx.form_id.to_string();
 
@@ -486,13 +500,13 @@ impl ExternalCalculationRunner {
 
                 let fields = AHashMap::from([(target.clone(), result_json)]);
 
-                Some(Ok(RecordUpdateDto::new(
+                Some(Ok(RecordUpdateChange::new(
                     form_id.clone(),
                     record_id.to_string(),
                     fields.into_iter().collect(),
                 )))
             })
-            .collect::<Result<Vec<RecordUpdateDto>>>()
+            .collect::<Result<Vec<RecordUpdateChange>>>()
     }
 
     /// Compiles filter and formula strings and derives column / foreign-form requirements per row.
@@ -628,7 +642,7 @@ impl ExternalCalculationRunner {
         &self,
         form_ids: &AHashSet<String>,
         plans: &[FormulaExecutionPlan<'_>],
-        foreign_filter_sets: &AHashMap<String, Vec<QueryRowsFilterSet>>,
+        foreign_filter_sets: &AHashMap<String, Vec<QueryFilterSet>>,
         counters: &mut FetchCounters,
     ) -> Result<AHashMap<String, Vec<serde_json::Value>>> {
         if form_ids.is_empty() {
@@ -758,7 +772,11 @@ impl ExternalCalculationRunner {
             .db_tree
             .resources
             .iter()
-            .filter(|r| r.label.starts_with(form_ref))
+            .filter(|r| {
+                r.label
+                    .as_deref()
+                    .is_some_and(|label| label.starts_with(form_ref))
+            })
             .collect();
 
         if matches.is_empty() {
@@ -771,7 +789,12 @@ impl ExternalCalculationRunner {
         let preferred = matches
             .iter()
             .copied()
-            .filter(|resource| is_boundary_prefixed_match(resource.label.as_str(), form_ref))
+            .filter(|resource| {
+                resource
+                    .label
+                    .as_deref()
+                    .is_some_and(|label| is_boundary_prefixed_match(label, form_ref))
+            })
             .collect::<Vec<_>>();
         let candidates = if preferred.is_empty() {
             matches
@@ -784,7 +807,7 @@ impl ExternalCalculationRunner {
             _ => {
                 let labels = candidates
                     .iter()
-                    .map(|r| format!("{} ({})", r.label, r.id))
+                    .map(|r| format!("{} ({})", r.label.as_deref().unwrap_or("<unlabeled>"), r.id))
                     .join(", ");
                 Err(anyhow::anyhow!(
                     "form reference '{}' is ambiguous; matches: {}",
@@ -914,7 +937,7 @@ impl ExternalCalculationRunner {
         &self,
         expr: &CompiledExpr,
         form_ref_to_id: &AHashMap<String, String>,
-        foreign_filter_sets: &mut AHashMap<String, Vec<QueryRowsFilterSet>>,
+        foreign_filter_sets: &mut AHashMap<String, Vec<QueryFilterSet>>,
     ) -> Result<()> {
         match expr {
             CompiledExpr::Literal(_) | CompiledExpr::Variable(_) => {}
@@ -983,8 +1006,8 @@ impl ExternalCalculationRunner {
     fn merge_safe_foreign_filter_sets(
         &self,
         plans: &[FormulaExecutionPlan<'_>],
-    ) -> AHashMap<String, Vec<QueryRowsFilterSet>> {
-        let mut by_form: AHashMap<String, Vec<Vec<QueryRowsFilterSet>>> = AHashMap::new();
+    ) -> AHashMap<String, Vec<QueryFilterSet>> {
+        let mut by_form: AHashMap<String, Vec<Vec<QueryFilterSet>>> = AHashMap::new();
         for plan in plans {
             for (form_id, sets) in &plan.foreign_filter_sets {
                 by_form
@@ -1006,12 +1029,10 @@ impl ExternalCalculationRunner {
     /// Merge is allowed only when every group constrains the same set of columns. In that case,
     /// unioning per-column values yields a superset filter (no underfetch) while reducing overfetch
     /// versus loading the full form.
-    fn merge_filter_set_groups(
-        groups: &[Vec<QueryRowsFilterSet>],
-    ) -> Option<Vec<QueryRowsFilterSet>> {
+    fn merge_filter_set_groups(groups: &[Vec<QueryFilterSet>]) -> Option<Vec<QueryFilterSet>> {
         let first = groups.first()?;
 
-        fn normalized_columns(group: &[QueryRowsFilterSet]) -> Option<Vec<String>> {
+        fn normalized_columns(group: &[QueryFilterSet]) -> Option<Vec<String>> {
             let mut columns = group
                 .iter()
                 .map(|set| set.column_formula.clone())
@@ -1053,16 +1074,16 @@ impl ExternalCalculationRunner {
                     .into_iter()
                     .collect::<Vec<_>>();
                 values.sort();
-                QueryRowsFilterSet::new(column, values)
+                QueryFilterSet::new(column, values)
             })
             .collect::<Vec<_>>();
         merged.sort_by(|a, b| a.column_formula.cmp(&b.column_formula));
         Some(merged)
     }
 
-    /// Turns a criteria expression into `QueryRowsFilterSet` entries when it is a conjunction of simple equalities.
-    fn extract_filter_sets_from_criteria(criteria: &CompiledExpr) -> Vec<QueryRowsFilterSet> {
-        fn gather(expr: &CompiledExpr, out: &mut Vec<QueryRowsFilterSet>) -> bool {
+    /// Turns a criteria expression into `QueryFilterSet` entries when it is a conjunction of simple equalities.
+    fn extract_filter_sets_from_criteria(criteria: &CompiledExpr) -> Vec<QueryFilterSet> {
+        fn gather(expr: &CompiledExpr, out: &mut Vec<QueryFilterSet>) -> bool {
             match expr {
                 CompiledExpr::Binary { left, op, right } => match op {
                     crate::formulas::BinaryOp::And => gather(left, out) && gather(right, out),
@@ -1085,7 +1106,7 @@ impl ExternalCalculationRunner {
                                 return false;
                             }
                             if let Some(value) = literal_to_filter_value(lit) {
-                                out.push(QueryRowsFilterSet::new(var_side, vec![value]));
+                                out.push(QueryFilterSet::new(var_side, vec![value]));
                                 return true;
                             }
                         }
@@ -1111,11 +1132,11 @@ impl ExternalCalculationRunner {
     async fn apply_updates(
         &self,
         exec_ctx: &FormulaExecutionContext<'_>,
-        updates: Vec<RecordUpdateDto>,
-    ) -> Result<()> {
+        updates: Vec<RecordUpdateChange>,
+    ) -> Result<Vec<String>> {
         let updates_count = updates.len();
         if updates_count == 0 {
-            return Ok(());
+            return Ok(Vec::new());
         }
 
         tracing::debug!(
@@ -1127,9 +1148,13 @@ impl ExternalCalculationRunner {
             exec_ctx.formula_record.repeat
         );
 
-        tracing::debug!("sending update_form_records call for {} updates", updates_count);
-        self.transport
-            .update_form_records(UpdateFormRecordsDto { changes: updates })
+        tracing::debug!(
+            "sending update_form_records call for {} updates",
+            updates_count
+        );
+        let result = self
+            .transport
+            .update_form_records(RecordUpdateRequest::new(updates))
             .await
             .context("failed update_form_records call")?;
 
@@ -1142,7 +1167,10 @@ impl ExternalCalculationRunner {
             exec_ctx.formula_record.repeat
         );
 
-        Ok(())
+        match result {
+            UpdateFormRecordsOutcome::Completed => Ok(Vec::new()),
+            UpdateFormRecordsOutcome::EnqueuedJob { job_id } => Ok(vec![job_id]),
+        }
     }
 }
 
@@ -1150,22 +1178,21 @@ impl ExternalCalculationRunner {
 fn build_query_rows_request(
     form_id: &str,
     required_columns: &AHashSet<String>,
-    filter_sets: Option<Vec<QueryRowsFilterSet>>,
+    filter_sets: Option<Vec<QueryFilterSet>>,
 ) -> QueryRowsRequest {
     let columns = std::iter::once({
-        let mut c = QueryRowsColumn::new("@id".into());
+        let mut c = QueryColumn::new("@id".into());
         c.expression = Some("_id".into());
         c
     })
     .chain(required_columns.iter().sorted().map(|name| {
-        let mut c = QueryRowsColumn::new(name.clone());
+        let mut c = QueryColumn::new(name.clone());
         c.expression = Some(name.clone());
         c
     }))
     .collect();
 
-    let mut request = QueryRowsRequest::new(columns);
-    request.row_sources = Some(vec![QueryRowsRowSource::new(form_id.to_string())]);
+    let mut request = QueryRowsRequest::new(vec![QuerySource::new(form_id.to_string())], columns);
     request.filter_sets = filter_sets;
     request
 }
@@ -1202,7 +1229,7 @@ fn is_boundary_prefixed_match(label: &str, form_ref: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{is_boundary_prefixed_match, ExternalCalculationRunner};
-    use openapi_activityinfo::models::QueryRowsFilterSet;
+    use openapi_activityinfo::models::QueryFilterSet;
 
     #[test]
     fn boundary_prefixed_match_accepts_exact_and_underscore() {
@@ -1220,12 +1247,12 @@ mod tests {
     fn merge_filter_set_groups_unions_values_when_columns_match() {
         let groups = vec![
             vec![
-                QueryRowsFilterSet::new("A".to_string(), vec!["x".to_string()]),
-                QueryRowsFilterSet::new("B".to_string(), vec!["1".to_string()]),
+                QueryFilterSet::new("A".to_string(), vec!["x".to_string()]),
+                QueryFilterSet::new("B".to_string(), vec!["1".to_string()]),
             ],
             vec![
-                QueryRowsFilterSet::new("A".to_string(), vec!["y".to_string()]),
-                QueryRowsFilterSet::new("B".to_string(), vec!["2".to_string()]),
+                QueryFilterSet::new("A".to_string(), vec!["y".to_string()]),
+                QueryFilterSet::new("B".to_string(), vec!["2".to_string()]),
             ],
         ];
 
@@ -1242,14 +1269,8 @@ mod tests {
     #[test]
     fn merge_filter_set_groups_rejects_mismatched_column_sets() {
         let groups = vec![
-            vec![QueryRowsFilterSet::new(
-                "A".to_string(),
-                vec!["x".to_string()],
-            )],
-            vec![QueryRowsFilterSet::new(
-                "B".to_string(),
-                vec!["1".to_string()],
-            )],
+            vec![QueryFilterSet::new("A".to_string(), vec!["x".to_string()])],
+            vec![QueryFilterSet::new("B".to_string(), vec!["1".to_string()])],
         ];
 
         let merged = ExternalCalculationRunner::merge_filter_set_groups(&groups);

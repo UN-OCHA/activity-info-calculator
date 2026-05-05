@@ -4,46 +4,51 @@ All URIs are relative to *https://www.activityinfo.org/resources*
 
 Method | HTTP request | Description
 ------------- | ------------- | -------------
-[**add_database_post**](DefaultApi.md#add_database_post) | **POST** /databases | Create a new database.
-[**add_database_user_post**](DefaultApi.md#add_database_user_post) | **POST** /databases/{database_id}/users | Invite or add a new user to a database with a specific role.
-[**add_form_post**](DefaultApi.md#add_form_post) | **POST** /databases/{database_id}/forms | Add a new form to a specific database.
-[**delete_database_user_delete**](DefaultApi.md#delete_database_user_delete) | **DELETE** /databases/{database_id}/users/{user_id} | Remove a user's access to a specific database.
-[**get_database_translations_get**](DefaultApi.md#get_database_translations_get) | **GET** /databases/{database_id}/dictionary/database/{language_code} | Fetch all database-level translations for a specific language.
-[**get_database_tree_get**](DefaultApi.md#get_database_tree_get) | **GET** /databases/{database_id} | Fetch the full hierarchical tree structure of a database.
-[**get_database_users_get**](DefaultApi.md#get_database_users_get) | **GET** /databases/{database_id}/users | List all users who have access to the specified database.
-[**get_form_get**](DefaultApi.md#get_form_get) | **GET** /form/{form_id}/query | Query and retrieve all records for a specific form.
-[**get_form_schema_get**](DefaultApi.md#get_form_schema_get) | **GET** /form/{form_id}/schema | Retrieve the design/schema (fields, types, formulas) for a specific form.
-[**get_form_translations_get**](DefaultApi.md#get_form_translations_get) | **GET** /databases/{database_id}/dictionary/form/{form_id}/{language_code} | Retrieve all translated labels for a specific form and its fields.
-[**get_form_tree_get**](DefaultApi.md#get_form_tree_get) | **GET** /form/{form_id}/tree | Fetch the form and all its related forms (references).
-[**get_user_databases_get**](DefaultApi.md#get_user_databases_get) | **GET** /databases | List all databases the authenticated user has access to.
-[**query_rows_post**](DefaultApi.md#query_rows_post) | **POST** /query/rows | Query form rows with formulas, filters, and sorting.
-[**update_database_post**](DefaultApi.md#update_database_post) | **POST** /databases/{database_id} | Modify database-level settings (e.g., enabled languages).
-[**update_database_translations_post**](DefaultApi.md#update_database_translations_post) | **POST** /databases/{database_id}/translations/{language_code} | Update global translations for a specific database.
-[**update_database_user_role_post**](DefaultApi.md#update_database_user_role_post) | **POST** /databases/{database_id}/users/{user_id}/role | Modify the assigned role for an existing database user.
-[**update_form_records_post**](DefaultApi.md#update_form_records_post) | **POST** /update | Bulk create, update, or delete records across one or more forms.
-[**update_form_schema_post**](DefaultApi.md#update_form_schema_post) | **POST** /form/{form_id}/schema | Push a modified schema back to the server to update a form's design.
-[**update_form_translations_post**](DefaultApi.md#update_form_translations_post) | **POST** /databases/translations/{database_id}/form/{form_id}/{language_code} | Apply new translations to a specific form and its fields.
-[**user_preflight_post**](DefaultApi.md#user_preflight_post) | **POST** /databases/{database_id}/users/preflight | Check the status of a user's email before adding them to a database.
+[**add_database**](DefaultApi.md#add_database) | **POST** /databases | Add Database
+[**add_database_user**](DefaultApi.md#add_database_user) | **POST** /databases/{database_id}/users | Add Database User
+[**add_form**](DefaultApi.md#add_form) | **POST** /databases/{database_id}/forms | Add Form
+[**audit_database**](DefaultApi.md#audit_database) | **POST** /databases/{database_id}/audit | Audit Database
+[**delete_database**](DefaultApi.md#delete_database) | **DELETE** /databases/{database_id} | Delete Database
+[**delete_database_user**](DefaultApi.md#delete_database_user) | **DELETE** /databases/{database_id}/users/{user_id} | Delete Database User
+[**get_database_translations**](DefaultApi.md#get_database_translations) | **GET** /databases/{database_id}/dictionary/database/{language_code} | Get Database Translations
+[**get_database_tree**](DefaultApi.md#get_database_tree) | **GET** /databases/{database_id} | Get Database Tree
+[**get_database_users**](DefaultApi.md#get_database_users) | **GET** /databases/{database_id}/users | Get Database Users
+[**get_form_records**](DefaultApi.md#get_form_records) | **GET** /form/{form_id}/query | Get Form Records
+[**get_form_schema**](DefaultApi.md#get_form_schema) | **GET** /form/{form_id}/schema | Get Form Schema
+[**get_form_translations**](DefaultApi.md#get_form_translations) | **GET** /databases/{database_id}/dictionary/form/{form_id}/{language_code} | Get Form Translations
+[**get_form_tree**](DefaultApi.md#get_form_tree) | **GET** /form/{form_id}/tree | Get Form Tree
+[**get_job_status**](DefaultApi.md#get_job_status) | **GET** /jobs/{job_id} | Get Job Status
+[**get_user_databases**](DefaultApi.md#get_user_databases) | **GET** /databases | Get User Databases
+[**preflight_database_user**](DefaultApi.md#preflight_database_user) | **POST** /databases/{database_id}/users/preflight | Preflight Database User
+[**query_rows**](DefaultApi.md#query_rows) | **POST** /query/rows | Query Rows
+[**stage_import_direct**](DefaultApi.md#stage_import_direct) | **POST** /imports/stage/direct | Stage Import Direct
+[**start_job**](DefaultApi.md#start_job) | **POST** /jobs | Start Job
+[**update_database**](DefaultApi.md#update_database) | **POST** /databases/{database_id} | Update Database
+[**update_database_translations**](DefaultApi.md#update_database_translations) | **POST** /databases/{database_id}/translations/{language_code} | Update Database Translations
+[**update_database_user_role**](DefaultApi.md#update_database_user_role) | **POST** /databases/{database_id}/users/{user_id}/role | Update Database User Role
+[**update_form_records**](DefaultApi.md#update_form_records) | **POST** /update | Update Form Records
+[**update_form_schema**](DefaultApi.md#update_form_schema) | **POST** /form/{form_id}/schema | Update Form Schema
+[**update_form_schema_translations**](DefaultApi.md#update_form_schema_translations) | **POST** /form/{form_id}/schema/translations/{language_code} | Update Form Schema Translations
 
 
 
-## add_database_post
+## add_database
 
-> serde_json::Value add_database_post(add_database_dto)
+> models::Database add_database(add_database_request)
+Add Database
+
 Create a new database.
 
-Create a new database.
-
 ### Parameters
 
 
 Name | Type | Description  | Required | Notes
 ------------- | ------------- | ------------- | ------------- | -------------
-**add_database_dto** | Option<[**AddDatabaseDto**](AddDatabaseDto.md)> |  |  |
+**add_database_request** | Option<[**AddDatabaseRequest**](AddDatabaseRequest.md)> |  |  |
 
 ### Return type
 
-[**serde_json::Value**](serde_json::Value.md)
+[**models::Database**](Database.md)
 
 ### Authorization
 
@@ -57,24 +62,24 @@ Name | Type | Description  | Required | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## add_database_user_post
+## add_database_user
 
-> serde_json::Value add_database_user_post(database_id, add_database_user_dto)
+> models::User add_database_user(database_id, add_user_request)
+Add Database User
+
 Invite or add a new user to a database with a specific role.
 
-Invite or add a new user to a database with a specific role.
-
 ### Parameters
 
 
 Name | Type | Description  | Required | Notes
 ------------- | ------------- | ------------- | ------------- | -------------
 **database_id** | **String** |  | [required] |
-**add_database_user_dto** | Option<[**AddDatabaseUserDto**](AddDatabaseUserDto.md)> |  |  |
+**add_user_request** | Option<[**AddUserRequest**](AddUserRequest.md)> |  |  |
 
 ### Return type
 
-[**serde_json::Value**](serde_json::Value.md)
+[**models::User**](User.md)
 
 ### Authorization
 
@@ -88,10 +93,10 @@ Name | Type | Description  | Required | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## add_form_post
+## add_form
 
-> serde_json::Value add_form_post(database_id, add_form_dto)
-Add a new form to a specific database.
+> models::AddUpdateFormResponse add_form(database_id, add_form_request)
+Add Form
 
 Add a new form to a specific database.
 
@@ -101,11 +106,11 @@ Add a new form to a specific database.
 Name | Type | Description  | Required | Notes
 ------------- | ------------- | ------------- | ------------- | -------------
 **database_id** | **String** |  | [required] |
-**add_form_dto** | Option<[**AddFormDto**](AddFormDto.md)> |  |  |
+**add_form_request** | Option<[**AddFormRequest**](AddFormRequest.md)> |  |  |
 
 ### Return type
 
-[**serde_json::Value**](serde_json::Value.md)
+[**models::AddUpdateFormResponse**](AddUpdateFormResponse.md)
 
 ### Authorization
 
@@ -119,12 +124,12 @@ Name | Type | Description  | Required | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## delete_database_user_delete
+## audit_database
 
-> serde_json::Value delete_database_user_delete(database_id, user_id)
-Remove a user's access to a specific database.
+> models::DatabaseAudit audit_database(database_id, audit_database_request)
+Audit Database
 
-Remove a user's access to a specific database.
+Gets entries from the database's audit log.
 
 ### Parameters
 
@@ -132,11 +137,41 @@ Remove a user's access to a specific database.
 Name | Type | Description  | Required | Notes
 ------------- | ------------- | ------------- | ------------- | -------------
 **database_id** | **String** |  | [required] |
-**user_id** | Option<**String**> |  | [required] |
+**audit_database_request** | Option<[**AuditDatabaseRequest**](AuditDatabaseRequest.md)> |  |  |
 
 ### Return type
 
-[**serde_json::Value**](serde_json::Value.md)
+[**models::DatabaseAudit**](DatabaseAudit.md)
+
+### Authorization
+
+[bearerAuth](../README.md#bearerAuth)
+
+### HTTP request headers
+
+- **Content-Type**: application/json
+- **Accept**: application/json
+
+[[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
+
+
+## delete_database
+
+> String delete_database(database_id)
+Delete Database
+
+Deletes a database and all the forms and records contained therein. Only the owner of a database may delete a database.
+
+### Parameters
+
+
+Name | Type | Description  | Required | Notes
+------------- | ------------- | ------------- | ------------- | -------------
+**database_id** | **String** |  | [required] |
+
+### Return type
+
+**String**
 
 ### Authorization
 
@@ -145,15 +180,46 @@ Name | Type | Description  | Required | Notes
 ### HTTP request headers
 
 - **Content-Type**: Not defined
-- **Accept**: application/json
+- **Accept**: text/plain, application/json
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## get_database_translations_get
+## delete_database_user
 
-> models::DatabaseTranslations get_database_translations_get(database_id, language_code)
-Fetch all database-level translations for a specific language.
+> String delete_database_user(database_id, user_id)
+Delete Database User
+
+Remove a user's access to a specific database.
+
+### Parameters
+
+
+Name | Type | Description  | Required | Notes
+------------- | ------------- | ------------- | ------------- | -------------
+**database_id** | **String** |  | [required] |
+**user_id** | **String** |  | [required] |
+
+### Return type
+
+**String**
+
+### Authorization
+
+[bearerAuth](../README.md#bearerAuth)
+
+### HTTP request headers
+
+- **Content-Type**: Not defined
+- **Accept**: text/plain, application/json
+
+[[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
+
+
+## get_database_translations
+
+> models::TranslationDictionary get_database_translations(database_id, language_code)
+Get Database Translations
 
 Fetch all database-level translations for a specific language.
 
@@ -167,7 +233,7 @@ Name | Type | Description  | Required | Notes
 
 ### Return type
 
-[**models::DatabaseTranslations**](DatabaseTranslations.md)
+[**models::TranslationDictionary**](TranslationDictionary.md)
 
 ### Authorization
 
@@ -181,10 +247,10 @@ Name | Type | Description  | Required | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## get_database_tree_get
+## get_database_tree
 
-> models::DatabaseTree get_database_tree_get(database_id)
-Fetch the full hierarchical tree structure of a database.
+> models::Database get_database_tree(database_id)
+Get Database Tree
 
 Fetch the full hierarchical tree structure of a database.
 
@@ -197,7 +263,7 @@ Name | Type | Description  | Required | Notes
 
 ### Return type
 
-[**models::DatabaseTree**](DatabaseTree.md)
+[**models::Database**](Database.md)
 
 ### Authorization
 
@@ -211,10 +277,10 @@ Name | Type | Description  | Required | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## get_database_users_get
+## get_database_users
 
-> serde_json::Value get_database_users_get(database_id)
-List all users who have access to the specified database.
+> Vec<models::User> get_database_users(database_id)
+Get Database Users
 
 List all users who have access to the specified database.
 
@@ -227,7 +293,7 @@ Name | Type | Description  | Required | Notes
 
 ### Return type
 
-[**serde_json::Value**](serde_json::Value.md)
+[**Vec<models::User>**](User.md)
 
 ### Authorization
 
@@ -241,10 +307,10 @@ Name | Type | Description  | Required | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## get_form_get
+## get_form_records
 
-> Vec<serde_json::Value> get_form_get(form_id)
-Query and retrieve all records for a specific form.
+> Vec<std::collections::HashMap<String, serde_json::Value>> get_form_records(form_id)
+Get Form Records
 
 Query and retrieve all records for a specific form.
 
@@ -257,7 +323,7 @@ Name | Type | Description  | Required | Notes
 
 ### Return type
 
-[**Vec<serde_json::Value>**](serde_json::Value.md)
+[**Vec<std::collections::HashMap<String, serde_json::Value>>**](std::collections::HashMap.md)
 
 ### Authorization
 
@@ -271,10 +337,10 @@ Name | Type | Description  | Required | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## get_form_schema_get
+## get_form_schema
 
-> models::FormSchema get_form_schema_get(form_id)
-Retrieve the design/schema (fields, types, formulas) for a specific form.
+> models::FormSchema get_form_schema(form_id)
+Get Form Schema
 
 Retrieve the design/schema (fields, types, formulas) for a specific form.
 
@@ -301,10 +367,10 @@ Name | Type | Description  | Required | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## get_form_translations_get
+## get_form_translations
 
-> serde_json::Value get_form_translations_get(database_id, form_id, language_code)
-Retrieve all translated labels for a specific form and its fields.
+> models::TranslationDictionary get_form_translations(database_id, form_id, language_code)
+Get Form Translations
 
 Retrieve all translated labels for a specific form and its fields.
 
@@ -319,7 +385,7 @@ Name | Type | Description  | Required | Notes
 
 ### Return type
 
-[**serde_json::Value**](serde_json::Value.md)
+[**models::TranslationDictionary**](TranslationDictionary.md)
 
 ### Authorization
 
@@ -333,10 +399,10 @@ Name | Type | Description  | Required | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## get_form_tree_get
+## get_form_tree
 
-> models::FormTree get_form_tree_get(form_id)
-Fetch the form and all its related forms (references).
+> models::FormTree get_form_tree(form_id)
+Get Form Tree
 
 Fetch the form and all its related forms (references).
 
@@ -363,20 +429,23 @@ Name | Type | Description  | Required | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## get_user_databases_get
+## get_job_status
 
-> Vec<models::Database> get_user_databases_get()
-List all databases the authenticated user has access to.
+> models::JobStatus get_job_status(job_id)
+Get Job Status
 
-List all databases the authenticated user has access to.
+Retrieves the status of a long-running job
 
 ### Parameters
 
-This endpoint does not need any parameter.
+
+Name | Type | Description  | Required | Notes
+------------- | ------------- | ------------- | ------------- | -------------
+**job_id** | **String** |  | [required] |
 
 ### Return type
 
-[**Vec<models::Database>**](Database.md)
+[**models::JobStatus**](JobStatus.md)
 
 ### Authorization
 
@@ -390,10 +459,68 @@ This endpoint does not need any parameter.
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## query_rows_post
+## get_user_databases
 
-> Vec<std::collections::HashMap<String, serde_json::Value>> query_rows_post(query_rows_request)
-Query form rows with formulas, filters, and sorting.
+> Vec<models::GetDatabasesResponse> get_user_databases()
+Get User Databases
+
+Gets all the databases that the authenticated user owns, or that have been shared with the authenticated user.
+
+### Parameters
+
+This endpoint does not need any parameter.
+
+### Return type
+
+[**Vec<models::GetDatabasesResponse>**](GetDatabasesResponse.md)
+
+### Authorization
+
+[bearerAuth](../README.md#bearerAuth)
+
+### HTTP request headers
+
+- **Content-Type**: Not defined
+- **Accept**: application/json
+
+[[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
+
+
+## preflight_database_user
+
+> models::UserPreflightResponse preflight_database_user(database_id, add_user_request)
+Preflight Database User
+
+Check the status of a user's email before adding them to a database.
+
+### Parameters
+
+
+Name | Type | Description  | Required | Notes
+------------- | ------------- | ------------- | ------------- | -------------
+**database_id** | **String** |  | [required] |
+**add_user_request** | Option<[**AddUserRequest**](AddUserRequest.md)> |  |  |
+
+### Return type
+
+[**models::UserPreflightResponse**](UserPreflightResponse.md)
+
+### Authorization
+
+[bearerAuth](../README.md#bearerAuth)
+
+### HTTP request headers
+
+- **Content-Type**: application/json
+- **Accept**: application/json
+
+[[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
+
+
+## query_rows
+
+> Vec<std::collections::HashMap<String, serde_json::Value>> query_rows(query_rows_request)
+Query Rows
 
 Queries records as rows using column expressions, optional filter formula, filter sets, and sorting.
 
@@ -420,10 +547,67 @@ Name | Type | Description  | Required | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## update_database_post
+## stage_import_direct
 
-> serde_json::Value update_database_post(database_id, update_database_dto)
-Modify database-level settings (e.g., enabled languages).
+> models::StageImportResponse stage_import_direct()
+Stage Import Direct
+
+Creates a direct upload staging slot and returns an upload URL and import id.
+
+### Parameters
+
+This endpoint does not need any parameter.
+
+### Return type
+
+[**models::StageImportResponse**](StageImportResponse.md)
+
+### Authorization
+
+[bearerAuth](../README.md#bearerAuth)
+
+### HTTP request headers
+
+- **Content-Type**: Not defined
+- **Accept**: application/json
+
+[[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
+
+
+## start_job
+
+> models::JobStatus start_job(job_request)
+Start Job
+
+Starts a new long-running job
+
+### Parameters
+
+
+Name | Type | Description  | Required | Notes
+------------- | ------------- | ------------- | ------------- | -------------
+**job_request** | Option<[**JobRequest**](JobRequest.md)> |  |  |
+
+### Return type
+
+[**models::JobStatus**](JobStatus.md)
+
+### Authorization
+
+[bearerAuth](../README.md#bearerAuth)
+
+### HTTP request headers
+
+- **Content-Type**: application/json, multipart/form-data
+- **Accept**: application/json
+
+[[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
+
+
+## update_database
+
+> models::Database update_database(database_id, update_database_request)
+Update Database
 
 Modify database-level settings (e.g., enabled languages).
 
@@ -433,11 +617,11 @@ Modify database-level settings (e.g., enabled languages).
 Name | Type | Description  | Required | Notes
 ------------- | ------------- | ------------- | ------------- | -------------
 **database_id** | **String** |  | [required] |
-**update_database_dto** | Option<[**UpdateDatabaseDto**](UpdateDatabaseDto.md)> |  |  |
+**update_database_request** | Option<[**UpdateDatabaseRequest**](UpdateDatabaseRequest.md)> |  |  |
 
 ### Return type
 
-[**serde_json::Value**](serde_json::Value.md)
+[**models::Database**](Database.md)
 
 ### Authorization
 
@@ -451,10 +635,10 @@ Name | Type | Description  | Required | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## update_database_translations_post
+## update_database_translations
 
-> serde_json::Value update_database_translations_post(database_id, language_code, update_database_translations_dto)
-Update global translations for a specific database.
+> models::MessageResponse update_database_translations(database_id, language_code, update_translations_request)
+Update Database Translations
 
 Update global translations for a specific database.
 
@@ -465,11 +649,11 @@ Name | Type | Description  | Required | Notes
 ------------- | ------------- | ------------- | ------------- | -------------
 **database_id** | **String** |  | [required] |
 **language_code** | **String** |  | [required] |
-**update_database_translations_dto** | Option<[**UpdateDatabaseTranslationsDto**](UpdateDatabaseTranslationsDto.md)> |  |  |
+**update_translations_request** | Option<[**UpdateTranslationsRequest**](UpdateTranslationsRequest.md)> |  |  |
 
 ### Return type
 
-[**serde_json::Value**](serde_json::Value.md)
+[**models::MessageResponse**](MessageResponse.md)
 
 ### Authorization
 
@@ -483,10 +667,10 @@ Name | Type | Description  | Required | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## update_database_user_role_post
+## update_database_user_role
 
-> serde_json::Value update_database_user_role_post(database_id, user_id, update_database_user_role_dto)
-Modify the assigned role for an existing database user.
+> models::User update_database_user_role(database_id, user_id, update_user_request)
+Update Database User Role
 
 Modify the assigned role for an existing database user.
 
@@ -497,11 +681,11 @@ Name | Type | Description  | Required | Notes
 ------------- | ------------- | ------------- | ------------- | -------------
 **database_id** | **String** |  | [required] |
 **user_id** | **String** |  | [required] |
-**update_database_user_role_dto** | Option<[**UpdateDatabaseUserRoleDto**](UpdateDatabaseUserRoleDto.md)> |  |  |
+**update_user_request** | Option<[**UpdateUserRequest**](UpdateUserRequest.md)> |  |  |
 
 ### Return type
 
-[**serde_json::Value**](serde_json::Value.md)
+[**models::User**](User.md)
 
 ### Authorization
 
@@ -515,10 +699,10 @@ Name | Type | Description  | Required | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## update_form_records_post
+## update_form_records
 
-> update_form_records_post(update_form_records_dto)
-Bulk create, update, or delete records across one or more forms.
+> update_form_records(record_update_request)
+Update Form Records
 
 Bulk create, update, or delete records across one or more forms.
 
@@ -527,7 +711,7 @@ Bulk create, update, or delete records across one or more forms.
 
 Name | Type | Description  | Required | Notes
 ------------- | ------------- | ------------- | ------------- | -------------
-**update_form_records_dto** | Option<[**UpdateFormRecordsDto**](UpdateFormRecordsDto.md)> |  |  |
+**record_update_request** | Option<[**RecordUpdateRequest**](RecordUpdateRequest.md)> |  |  |
 
 ### Return type
 
@@ -545,10 +729,10 @@ Name | Type | Description  | Required | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## update_form_schema_post
+## update_form_schema
 
-> serde_json::Value update_form_schema_post(form_id, form_schema)
-Push a modified schema back to the server to update a form's design.
+> models::AddUpdateFormResponse update_form_schema(form_id, form_schema)
+Update Form Schema
 
 Push a modified schema back to the server to update a form's design.
 
@@ -562,7 +746,7 @@ Name | Type | Description  | Required | Notes
 
 ### Return type
 
-[**serde_json::Value**](serde_json::Value.md)
+[**models::AddUpdateFormResponse**](AddUpdateFormResponse.md)
 
 ### Authorization
 
@@ -576,10 +760,10 @@ Name | Type | Description  | Required | Notes
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
 
-## update_form_translations_post
+## update_form_schema_translations
 
-> serde_json::Value update_form_translations_post(database_id, form_id, language_code, update_database_translations_dto)
-Apply new translations to a specific form and its fields.
+> models::MessageResponse update_form_schema_translations(form_id, language_code, update_translations_request)
+Update Form Schema Translations
 
 Apply new translations to a specific form and its fields.
 
@@ -588,45 +772,13 @@ Apply new translations to a specific form and its fields.
 
 Name | Type | Description  | Required | Notes
 ------------- | ------------- | ------------- | ------------- | -------------
-**database_id** | Option<**String**> |  | [required] |
-**form_id** | Option<**String**> |  | [required] |
-**language_code** | Option<**String**> |  | [required] |
-**update_database_translations_dto** | Option<[**UpdateDatabaseTranslationsDto**](UpdateDatabaseTranslationsDto.md)> |  |  |
+**form_id** | **String** |  | [required] |
+**language_code** | **String** |  | [required] |
+**update_translations_request** | Option<[**UpdateTranslationsRequest**](UpdateTranslationsRequest.md)> |  |  |
 
 ### Return type
 
-[**serde_json::Value**](serde_json::Value.md)
-
-### Authorization
-
-[bearerAuth](../README.md#bearerAuth)
-
-### HTTP request headers
-
-- **Content-Type**: application/json
-- **Accept**: application/json
-
-[[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
-
-
-## user_preflight_post
-
-> models::UserPreflightResponse user_preflight_post(database_id, user_preflight_dto)
-Check the status of a user's email before adding them to a database.
-
-Check the status of a user's email before adding them to a database.
-
-### Parameters
-
-
-Name | Type | Description  | Required | Notes
-------------- | ------------- | ------------- | ------------- | -------------
-**database_id** | **String** |  | [required] |
-**user_preflight_dto** | Option<[**UserPreflightDto**](UserPreflightDto.md)> |  |  |
-
-### Return type
-
-[**models::UserPreflightResponse**](UserPreflightResponse.md)
+[**models::MessageResponse**](MessageResponse.md)
 
 ### Authorization
 

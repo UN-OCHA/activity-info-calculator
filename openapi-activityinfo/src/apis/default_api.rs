@@ -23,102 +23,127 @@ pub trait DefaultApi: Send + Sync {
     /// POST /databases
     ///
     /// Create a new database.
-    async fn add_database_post<'add_database_dto>(&self, add_database_dto: Option<models::AddDatabaseDto>) -> Result<serde_json::Value, Error<AddDatabasePostError>>;
+    async fn add_database<'add_database_request>(&self, add_database_request: Option<models::AddDatabaseRequest>) -> Result<models::Database, Error<AddDatabaseError>>;
 
     /// POST /databases/{database_id}/users
     ///
     /// Invite or add a new user to a database with a specific role.
-    async fn add_database_user_post<'database_id, 'add_database_user_dto>(&self, database_id: &'database_id str, add_database_user_dto: Option<models::AddDatabaseUserDto>) -> Result<serde_json::Value, Error<AddDatabaseUserPostError>>;
+    async fn add_database_user<'database_id, 'add_user_request>(&self, database_id: &'database_id str, add_user_request: Option<models::AddUserRequest>) -> Result<models::User, Error<AddDatabaseUserError>>;
 
     /// POST /databases/{database_id}/forms
     ///
     /// Add a new form to a specific database.
-    async fn add_form_post<'database_id, 'add_form_dto>(&self, database_id: &'database_id str, add_form_dto: Option<models::AddFormDto>) -> Result<serde_json::Value, Error<AddFormPostError>>;
+    async fn add_form<'database_id, 'add_form_request>(&self, database_id: &'database_id str, add_form_request: Option<models::AddFormRequest>) -> Result<models::AddUpdateFormResponse, Error<AddFormError>>;
+
+    /// POST /databases/{database_id}/audit
+    ///
+    /// Gets entries from the database's audit log.
+    async fn audit_database<'database_id, 'audit_database_request>(&self, database_id: &'database_id str, audit_database_request: Option<models::AuditDatabaseRequest>) -> Result<models::DatabaseAudit, Error<AuditDatabaseError>>;
+
+    /// DELETE /databases/{database_id}
+    ///
+    /// Deletes a database and all the forms and records contained therein. Only the owner of a database may delete a database.
+    async fn delete_database<'database_id>(&self, database_id: &'database_id str) -> Result<String, Error<DeleteDatabaseError>>;
 
     /// DELETE /databases/{database_id}/users/{user_id}
     ///
     /// Remove a user's access to a specific database.
-    async fn delete_database_user_delete<'database_id, 'user_id>(&self, database_id: &'database_id str, user_id: Option<&'user_id str>) -> Result<serde_json::Value, Error<DeleteDatabaseUserDeleteError>>;
+    async fn delete_database_user<'database_id, 'user_id>(&self, database_id: &'database_id str, user_id: &'user_id str) -> Result<String, Error<DeleteDatabaseUserError>>;
 
     /// GET /databases/{database_id}/dictionary/database/{language_code}
     ///
     /// Fetch all database-level translations for a specific language.
-    async fn get_database_translations_get<'database_id, 'language_code>(&self, database_id: &'database_id str, language_code: &'language_code str) -> Result<models::DatabaseTranslations, Error<GetDatabaseTranslationsGetError>>;
+    async fn get_database_translations<'database_id, 'language_code>(&self, database_id: &'database_id str, language_code: &'language_code str) -> Result<models::TranslationDictionary, Error<GetDatabaseTranslationsError>>;
 
     /// GET /databases/{database_id}
     ///
     /// Fetch the full hierarchical tree structure of a database.
-    async fn get_database_tree_get<'database_id>(&self, database_id: &'database_id str) -> Result<models::DatabaseTree, Error<GetDatabaseTreeGetError>>;
+    async fn get_database_tree<'database_id>(&self, database_id: &'database_id str) -> Result<models::Database, Error<GetDatabaseTreeError>>;
 
     /// GET /databases/{database_id}/users
     ///
     /// List all users who have access to the specified database.
-    async fn get_database_users_get<'database_id>(&self, database_id: &'database_id str) -> Result<serde_json::Value, Error<GetDatabaseUsersGetError>>;
+    async fn get_database_users<'database_id>(&self, database_id: &'database_id str) -> Result<Vec<models::User>, Error<GetDatabaseUsersError>>;
 
     /// GET /form/{form_id}/query
     ///
     /// Query and retrieve all records for a specific form.
-    async fn get_form_get<'form_id>(&self, form_id: &'form_id str) -> Result<Vec<serde_json::Value>, Error<GetFormGetError>>;
+    async fn get_form_records<'form_id>(&self, form_id: &'form_id str) -> Result<Vec<std::collections::HashMap<String, serde_json::Value>>, Error<GetFormRecordsError>>;
 
     /// GET /form/{form_id}/schema
     ///
     /// Retrieve the design/schema (fields, types, formulas) for a specific form.
-    async fn get_form_schema_get<'form_id>(&self, form_id: &'form_id str) -> Result<models::FormSchema, Error<GetFormSchemaGetError>>;
+    async fn get_form_schema<'form_id>(&self, form_id: &'form_id str) -> Result<models::FormSchema, Error<GetFormSchemaError>>;
 
     /// GET /databases/{database_id}/dictionary/form/{form_id}/{language_code}
     ///
     /// Retrieve all translated labels for a specific form and its fields.
-    async fn get_form_translations_get<'database_id, 'form_id, 'language_code>(&self, database_id: &'database_id str, form_id: &'form_id str, language_code: &'language_code str) -> Result<serde_json::Value, Error<GetFormTranslationsGetError>>;
+    async fn get_form_translations<'database_id, 'form_id, 'language_code>(&self, database_id: &'database_id str, form_id: &'form_id str, language_code: &'language_code str) -> Result<models::TranslationDictionary, Error<GetFormTranslationsError>>;
 
     /// GET /form/{form_id}/tree
     ///
     /// Fetch the form and all its related forms (references).
-    async fn get_form_tree_get<'form_id>(&self, form_id: &'form_id str) -> Result<models::FormTree, Error<GetFormTreeGetError>>;
+    async fn get_form_tree<'form_id>(&self, form_id: &'form_id str) -> Result<models::FormTree, Error<GetFormTreeError>>;
+
+    /// GET /jobs/{job_id}
+    ///
+    /// Retrieves the status of a long-running job
+    async fn get_job_status<'job_id>(&self, job_id: &'job_id str) -> Result<models::JobStatus, Error<GetJobStatusError>>;
 
     /// GET /databases
     ///
-    /// List all databases the authenticated user has access to.
-    async fn get_user_databases_get<>(&self, ) -> Result<Vec<models::Database>, Error<GetUserDatabasesGetError>>;
-
-    /// POST /query/rows
-    ///
-    /// Queries records as rows using column expressions, optional filter formula, filter sets, and sorting.
-    async fn query_rows_post<'query_rows_request>(&self, query_rows_request: models::QueryRowsRequest) -> Result<Vec<std::collections::HashMap<String, serde_json::Value>>, Error<QueryRowsPostError>>;
-
-    /// POST /databases/{database_id}
-    ///
-    /// Modify database-level settings (e.g., enabled languages).
-    async fn update_database_post<'database_id, 'update_database_dto>(&self, database_id: &'database_id str, update_database_dto: Option<models::UpdateDatabaseDto>) -> Result<serde_json::Value, Error<UpdateDatabasePostError>>;
-
-    /// POST /databases/{database_id}/translations/{language_code}
-    ///
-    /// Update global translations for a specific database.
-    async fn update_database_translations_post<'database_id, 'language_code, 'update_database_translations_dto>(&self, database_id: &'database_id str, language_code: &'language_code str, update_database_translations_dto: Option<models::UpdateDatabaseTranslationsDto>) -> Result<serde_json::Value, Error<UpdateDatabaseTranslationsPostError>>;
-
-    /// POST /databases/{database_id}/users/{user_id}/role
-    ///
-    /// Modify the assigned role for an existing database user.
-    async fn update_database_user_role_post<'database_id, 'user_id, 'update_database_user_role_dto>(&self, database_id: &'database_id str, user_id: &'user_id str, update_database_user_role_dto: Option<models::UpdateDatabaseUserRoleDto>) -> Result<serde_json::Value, Error<UpdateDatabaseUserRolePostError>>;
-
-    /// POST /update
-    ///
-    /// Bulk create, update, or delete records across one or more forms.
-    async fn update_form_records_post<'update_form_records_dto>(&self, update_form_records_dto: Option<models::UpdateFormRecordsDto>) -> Result<(), Error<UpdateFormRecordsPostError>>;
-
-    /// POST /form/{form_id}/schema
-    ///
-    /// Push a modified schema back to the server to update a form's design.
-    async fn update_form_schema_post<'form_id, 'form_schema>(&self, form_id: &'form_id str, form_schema: Option<models::FormSchema>) -> Result<serde_json::Value, Error<UpdateFormSchemaPostError>>;
-
-    /// POST /databases/translations/{database_id}/form/{form_id}/{language_code}
-    ///
-    /// Apply new translations to a specific form and its fields.
-    async fn update_form_translations_post<'database_id, 'form_id, 'language_code, 'update_database_translations_dto>(&self, database_id: Option<&'database_id str>, form_id: Option<&'form_id str>, language_code: Option<&'language_code str>, update_database_translations_dto: Option<models::UpdateDatabaseTranslationsDto>) -> Result<serde_json::Value, Error<UpdateFormTranslationsPostError>>;
+    /// Gets all the databases that the authenticated user owns, or that have been shared with the authenticated user.
+    async fn get_user_databases<>(&self, ) -> Result<Vec<models::GetDatabasesResponse>, Error<GetUserDatabasesError>>;
 
     /// POST /databases/{database_id}/users/preflight
     ///
     /// Check the status of a user's email before adding them to a database.
-    async fn user_preflight_post<'database_id, 'user_preflight_dto>(&self, database_id: &'database_id str, user_preflight_dto: Option<models::UserPreflightDto>) -> Result<models::UserPreflightResponse, Error<UserPreflightPostError>>;
+    async fn preflight_database_user<'database_id, 'add_user_request>(&self, database_id: &'database_id str, add_user_request: Option<models::AddUserRequest>) -> Result<models::UserPreflightResponse, Error<PreflightDatabaseUserError>>;
+
+    /// POST /query/rows
+    ///
+    /// Queries records as rows using column expressions, optional filter formula, filter sets, and sorting.
+    async fn query_rows<'query_rows_request>(&self, query_rows_request: models::QueryRowsRequest) -> Result<Vec<std::collections::HashMap<String, serde_json::Value>>, Error<QueryRowsError>>;
+
+    /// POST /imports/stage/direct
+    ///
+    /// Creates a direct upload staging slot and returns an upload URL and import id.
+    async fn stage_import_direct<>(&self, ) -> Result<models::StageImportResponse, Error<StageImportDirectError>>;
+
+    /// POST /jobs
+    ///
+    /// Starts a new long-running job
+    async fn start_job<'job_request>(&self, job_request: Option<models::JobRequest>) -> Result<models::JobStatus, Error<StartJobError>>;
+
+    /// POST /databases/{database_id}
+    ///
+    /// Modify database-level settings (e.g., enabled languages).
+    async fn update_database<'database_id, 'update_database_request>(&self, database_id: &'database_id str, update_database_request: Option<models::UpdateDatabaseRequest>) -> Result<models::Database, Error<UpdateDatabaseError>>;
+
+    /// POST /databases/{database_id}/translations/{language_code}
+    ///
+    /// Update global translations for a specific database.
+    async fn update_database_translations<'database_id, 'language_code, 'update_translations_request>(&self, database_id: &'database_id str, language_code: &'language_code str, update_translations_request: Option<models::UpdateTranslationsRequest>) -> Result<models::MessageResponse, Error<UpdateDatabaseTranslationsError>>;
+
+    /// POST /databases/{database_id}/users/{user_id}/role
+    ///
+    /// Modify the assigned role for an existing database user.
+    async fn update_database_user_role<'database_id, 'user_id, 'update_user_request>(&self, database_id: &'database_id str, user_id: &'user_id str, update_user_request: Option<models::UpdateUserRequest>) -> Result<models::User, Error<UpdateDatabaseUserRoleError>>;
+
+    /// POST /update
+    ///
+    /// Bulk create, update, or delete records across one or more forms.
+    async fn update_form_records<'record_update_request>(&self, record_update_request: Option<models::RecordUpdateRequest>) -> Result<(), Error<UpdateFormRecordsError>>;
+
+    /// POST /form/{form_id}/schema
+    ///
+    /// Push a modified schema back to the server to update a form's design.
+    async fn update_form_schema<'form_id, 'form_schema>(&self, form_id: &'form_id str, form_schema: Option<models::FormSchema>) -> Result<models::AddUpdateFormResponse, Error<UpdateFormSchemaError>>;
+
+    /// POST /form/{form_id}/schema/translations/{language_code}
+    ///
+    /// Apply new translations to a specific form and its fields.
+    async fn update_form_schema_translations<'form_id, 'language_code, 'update_translations_request>(&self, form_id: &'form_id str, language_code: &'language_code str, update_translations_request: Option<models::UpdateTranslationsRequest>) -> Result<models::MessageResponse, Error<UpdateFormSchemaTranslationsError>>;
 }
 
 pub struct DefaultApiClient {
@@ -136,7 +161,7 @@ impl DefaultApiClient {
 #[async_trait]
 impl DefaultApi for DefaultApiClient {
     /// Create a new database.
-    async fn add_database_post<'add_database_dto>(&self, add_database_dto: Option<models::AddDatabaseDto>) -> Result<serde_json::Value, Error<AddDatabasePostError>> {
+    async fn add_database<'add_database_request>(&self, add_database_request: Option<models::AddDatabaseRequest>) -> Result<models::Database, Error<AddDatabaseError>> {
         let local_var_configuration = &self.configuration;
 
         let local_var_client = &local_var_configuration.client;
@@ -150,7 +175,7 @@ impl DefaultApi for DefaultApiClient {
         if let Some(ref local_var_token) = local_var_configuration.bearer_access_token {
             local_var_req_builder = local_var_req_builder.bearer_auth(local_var_token.to_owned());
         };
-        local_var_req_builder = local_var_req_builder.json(&add_database_dto);
+        local_var_req_builder = local_var_req_builder.json(&add_database_request);
 
         let local_var_req = local_var_req_builder.build()?;
         let local_var_resp = local_var_client.execute(local_var_req).await?;
@@ -167,18 +192,18 @@ impl DefaultApi for DefaultApiClient {
         if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
             match local_var_content_type {
                 ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
-                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `serde_json::Value`"))),
-                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `serde_json::Value`")))),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::Database`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::Database`")))),
             }
         } else {
-            let local_var_entity: Option<AddDatabasePostError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_entity: Option<AddDatabaseError> = serde_json::from_str(&local_var_content).ok();
             let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
             Err(Error::ResponseError(local_var_error))
         }
     }
 
     /// Invite or add a new user to a database with a specific role.
-    async fn add_database_user_post<'database_id, 'add_database_user_dto>(&self, database_id: &'database_id str, add_database_user_dto: Option<models::AddDatabaseUserDto>) -> Result<serde_json::Value, Error<AddDatabaseUserPostError>> {
+    async fn add_database_user<'database_id, 'add_user_request>(&self, database_id: &'database_id str, add_user_request: Option<models::AddUserRequest>) -> Result<models::User, Error<AddDatabaseUserError>> {
         let local_var_configuration = &self.configuration;
 
         let local_var_client = &local_var_configuration.client;
@@ -192,7 +217,7 @@ impl DefaultApi for DefaultApiClient {
         if let Some(ref local_var_token) = local_var_configuration.bearer_access_token {
             local_var_req_builder = local_var_req_builder.bearer_auth(local_var_token.to_owned());
         };
-        local_var_req_builder = local_var_req_builder.json(&add_database_user_dto);
+        local_var_req_builder = local_var_req_builder.json(&add_user_request);
 
         let local_var_req = local_var_req_builder.build()?;
         let local_var_resp = local_var_client.execute(local_var_req).await?;
@@ -209,18 +234,18 @@ impl DefaultApi for DefaultApiClient {
         if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
             match local_var_content_type {
                 ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
-                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `serde_json::Value`"))),
-                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `serde_json::Value`")))),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::User`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::User`")))),
             }
         } else {
-            let local_var_entity: Option<AddDatabaseUserPostError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_entity: Option<AddDatabaseUserError> = serde_json::from_str(&local_var_content).ok();
             let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
             Err(Error::ResponseError(local_var_error))
         }
     }
 
     /// Add a new form to a specific database.
-    async fn add_form_post<'database_id, 'add_form_dto>(&self, database_id: &'database_id str, add_form_dto: Option<models::AddFormDto>) -> Result<serde_json::Value, Error<AddFormPostError>> {
+    async fn add_form<'database_id, 'add_form_request>(&self, database_id: &'database_id str, add_form_request: Option<models::AddFormRequest>) -> Result<models::AddUpdateFormResponse, Error<AddFormError>> {
         let local_var_configuration = &self.configuration;
 
         let local_var_client = &local_var_configuration.client;
@@ -234,7 +259,7 @@ impl DefaultApi for DefaultApiClient {
         if let Some(ref local_var_token) = local_var_configuration.bearer_access_token {
             local_var_req_builder = local_var_req_builder.bearer_auth(local_var_token.to_owned());
         };
-        local_var_req_builder = local_var_req_builder.json(&add_form_dto);
+        local_var_req_builder = local_var_req_builder.json(&add_form_request);
 
         let local_var_req = local_var_req_builder.build()?;
         let local_var_resp = local_var_client.execute(local_var_req).await?;
@@ -251,23 +276,65 @@ impl DefaultApi for DefaultApiClient {
         if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
             match local_var_content_type {
                 ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
-                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `serde_json::Value`"))),
-                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `serde_json::Value`")))),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::AddUpdateFormResponse`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::AddUpdateFormResponse`")))),
             }
         } else {
-            let local_var_entity: Option<AddFormPostError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_entity: Option<AddFormError> = serde_json::from_str(&local_var_content).ok();
             let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
             Err(Error::ResponseError(local_var_error))
         }
     }
 
-    /// Remove a user's access to a specific database.
-    async fn delete_database_user_delete<'database_id, 'user_id>(&self, database_id: &'database_id str, user_id: Option<&'user_id str>) -> Result<serde_json::Value, Error<DeleteDatabaseUserDeleteError>> {
+    /// Gets entries from the database's audit log.
+    async fn audit_database<'database_id, 'audit_database_request>(&self, database_id: &'database_id str, audit_database_request: Option<models::AuditDatabaseRequest>) -> Result<models::DatabaseAudit, Error<AuditDatabaseError>> {
         let local_var_configuration = &self.configuration;
 
         let local_var_client = &local_var_configuration.client;
 
-        let local_var_uri_str = format!("{}/databases/{database_id}/users/{user_id}", local_var_configuration.base_path, database_id=crate::apis::urlencode(database_id), user_id=crate::apis::urlencode(user_id.unwrap()));
+        let local_var_uri_str = format!("{}/databases/{database_id}/audit", local_var_configuration.base_path, database_id=crate::apis::urlencode(database_id));
+        let mut local_var_req_builder = local_var_client.request(reqwest::Method::POST, local_var_uri_str.as_str());
+
+        if let Some(ref local_var_user_agent) = local_var_configuration.user_agent {
+            local_var_req_builder = local_var_req_builder.header(reqwest::header::USER_AGENT, local_var_user_agent.clone());
+        }
+        if let Some(ref local_var_token) = local_var_configuration.bearer_access_token {
+            local_var_req_builder = local_var_req_builder.bearer_auth(local_var_token.to_owned());
+        };
+        local_var_req_builder = local_var_req_builder.json(&audit_database_request);
+
+        let local_var_req = local_var_req_builder.build()?;
+        let local_var_resp = local_var_client.execute(local_var_req).await?;
+
+        let local_var_status = local_var_resp.status();
+        let local_var_content_type = local_var_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream");
+        let local_var_content_type = super::ContentType::from(local_var_content_type);
+        let local_var_content = local_var_resp.text().await?;
+
+        if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
+            match local_var_content_type {
+                ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::DatabaseAudit`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::DatabaseAudit`")))),
+            }
+        } else {
+            let local_var_entity: Option<AuditDatabaseError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
+            Err(Error::ResponseError(local_var_error))
+        }
+    }
+
+    /// Deletes a database and all the forms and records contained therein. Only the owner of a database may delete a database.
+    async fn delete_database<'database_id>(&self, database_id: &'database_id str) -> Result<String, Error<DeleteDatabaseError>> {
+        let local_var_configuration = &self.configuration;
+
+        let local_var_client = &local_var_configuration.client;
+
+        let local_var_uri_str = format!("{}/databases/{database_id}", local_var_configuration.base_path, database_id=crate::apis::urlencode(database_id));
         let mut local_var_req_builder = local_var_client.request(reqwest::Method::DELETE, local_var_uri_str.as_str());
 
         if let Some(ref local_var_user_agent) = local_var_configuration.user_agent {
@@ -292,18 +359,59 @@ impl DefaultApi for DefaultApiClient {
         if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
             match local_var_content_type {
                 ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
-                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `serde_json::Value`"))),
-                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `serde_json::Value`")))),
+                ContentType::Text => return Ok(local_var_content),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `String`")))),
             }
         } else {
-            let local_var_entity: Option<DeleteDatabaseUserDeleteError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_entity: Option<DeleteDatabaseError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
+            Err(Error::ResponseError(local_var_error))
+        }
+    }
+
+    /// Remove a user's access to a specific database.
+    async fn delete_database_user<'database_id, 'user_id>(&self, database_id: &'database_id str, user_id: &'user_id str) -> Result<String, Error<DeleteDatabaseUserError>> {
+        let local_var_configuration = &self.configuration;
+
+        let local_var_client = &local_var_configuration.client;
+
+        let local_var_uri_str = format!("{}/databases/{database_id}/users/{user_id}", local_var_configuration.base_path, database_id=crate::apis::urlencode(database_id), user_id=crate::apis::urlencode(user_id));
+        let mut local_var_req_builder = local_var_client.request(reqwest::Method::DELETE, local_var_uri_str.as_str());
+
+        if let Some(ref local_var_user_agent) = local_var_configuration.user_agent {
+            local_var_req_builder = local_var_req_builder.header(reqwest::header::USER_AGENT, local_var_user_agent.clone());
+        }
+        if let Some(ref local_var_token) = local_var_configuration.bearer_access_token {
+            local_var_req_builder = local_var_req_builder.bearer_auth(local_var_token.to_owned());
+        };
+
+        let local_var_req = local_var_req_builder.build()?;
+        let local_var_resp = local_var_client.execute(local_var_req).await?;
+
+        let local_var_status = local_var_resp.status();
+        let local_var_content_type = local_var_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream");
+        let local_var_content_type = super::ContentType::from(local_var_content_type);
+        let local_var_content = local_var_resp.text().await?;
+
+        if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
+            match local_var_content_type {
+                ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
+                ContentType::Text => return Ok(local_var_content),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `String`")))),
+            }
+        } else {
+            let local_var_entity: Option<DeleteDatabaseUserError> = serde_json::from_str(&local_var_content).ok();
             let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
             Err(Error::ResponseError(local_var_error))
         }
     }
 
     /// Fetch all database-level translations for a specific language.
-    async fn get_database_translations_get<'database_id, 'language_code>(&self, database_id: &'database_id str, language_code: &'language_code str) -> Result<models::DatabaseTranslations, Error<GetDatabaseTranslationsGetError>> {
+    async fn get_database_translations<'database_id, 'language_code>(&self, database_id: &'database_id str, language_code: &'language_code str) -> Result<models::TranslationDictionary, Error<GetDatabaseTranslationsError>> {
         let local_var_configuration = &self.configuration;
 
         let local_var_client = &local_var_configuration.client;
@@ -333,18 +441,18 @@ impl DefaultApi for DefaultApiClient {
         if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
             match local_var_content_type {
                 ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
-                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::DatabaseTranslations`"))),
-                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::DatabaseTranslations`")))),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::TranslationDictionary`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::TranslationDictionary`")))),
             }
         } else {
-            let local_var_entity: Option<GetDatabaseTranslationsGetError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_entity: Option<GetDatabaseTranslationsError> = serde_json::from_str(&local_var_content).ok();
             let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
             Err(Error::ResponseError(local_var_error))
         }
     }
 
     /// Fetch the full hierarchical tree structure of a database.
-    async fn get_database_tree_get<'database_id>(&self, database_id: &'database_id str) -> Result<models::DatabaseTree, Error<GetDatabaseTreeGetError>> {
+    async fn get_database_tree<'database_id>(&self, database_id: &'database_id str) -> Result<models::Database, Error<GetDatabaseTreeError>> {
         let local_var_configuration = &self.configuration;
 
         let local_var_client = &local_var_configuration.client;
@@ -374,18 +482,18 @@ impl DefaultApi for DefaultApiClient {
         if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
             match local_var_content_type {
                 ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
-                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::DatabaseTree`"))),
-                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::DatabaseTree`")))),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::Database`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::Database`")))),
             }
         } else {
-            let local_var_entity: Option<GetDatabaseTreeGetError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_entity: Option<GetDatabaseTreeError> = serde_json::from_str(&local_var_content).ok();
             let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
             Err(Error::ResponseError(local_var_error))
         }
     }
 
     /// List all users who have access to the specified database.
-    async fn get_database_users_get<'database_id>(&self, database_id: &'database_id str) -> Result<serde_json::Value, Error<GetDatabaseUsersGetError>> {
+    async fn get_database_users<'database_id>(&self, database_id: &'database_id str) -> Result<Vec<models::User>, Error<GetDatabaseUsersError>> {
         let local_var_configuration = &self.configuration;
 
         let local_var_client = &local_var_configuration.client;
@@ -415,18 +523,18 @@ impl DefaultApi for DefaultApiClient {
         if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
             match local_var_content_type {
                 ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
-                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `serde_json::Value`"))),
-                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `serde_json::Value`")))),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `Vec&lt;models::User&gt;`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `Vec&lt;models::User&gt;`")))),
             }
         } else {
-            let local_var_entity: Option<GetDatabaseUsersGetError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_entity: Option<GetDatabaseUsersError> = serde_json::from_str(&local_var_content).ok();
             let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
             Err(Error::ResponseError(local_var_error))
         }
     }
 
     /// Query and retrieve all records for a specific form.
-    async fn get_form_get<'form_id>(&self, form_id: &'form_id str) -> Result<Vec<serde_json::Value>, Error<GetFormGetError>> {
+    async fn get_form_records<'form_id>(&self, form_id: &'form_id str) -> Result<Vec<std::collections::HashMap<String, serde_json::Value>>, Error<GetFormRecordsError>> {
         let local_var_configuration = &self.configuration;
 
         let local_var_client = &local_var_configuration.client;
@@ -456,18 +564,18 @@ impl DefaultApi for DefaultApiClient {
         if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
             match local_var_content_type {
                 ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
-                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `Vec&lt;serde_json::Value&gt;`"))),
-                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `Vec&lt;serde_json::Value&gt;`")))),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `Vec&lt;std::collections::HashMap&lt;String, serde_json::Value&gt;&gt;`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `Vec&lt;std::collections::HashMap&lt;String, serde_json::Value&gt;&gt;`")))),
             }
         } else {
-            let local_var_entity: Option<GetFormGetError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_entity: Option<GetFormRecordsError> = serde_json::from_str(&local_var_content).ok();
             let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
             Err(Error::ResponseError(local_var_error))
         }
     }
 
     /// Retrieve the design/schema (fields, types, formulas) for a specific form.
-    async fn get_form_schema_get<'form_id>(&self, form_id: &'form_id str) -> Result<models::FormSchema, Error<GetFormSchemaGetError>> {
+    async fn get_form_schema<'form_id>(&self, form_id: &'form_id str) -> Result<models::FormSchema, Error<GetFormSchemaError>> {
         let local_var_configuration = &self.configuration;
 
         let local_var_client = &local_var_configuration.client;
@@ -501,14 +609,14 @@ impl DefaultApi for DefaultApiClient {
                 ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::FormSchema`")))),
             }
         } else {
-            let local_var_entity: Option<GetFormSchemaGetError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_entity: Option<GetFormSchemaError> = serde_json::from_str(&local_var_content).ok();
             let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
             Err(Error::ResponseError(local_var_error))
         }
     }
 
     /// Retrieve all translated labels for a specific form and its fields.
-    async fn get_form_translations_get<'database_id, 'form_id, 'language_code>(&self, database_id: &'database_id str, form_id: &'form_id str, language_code: &'language_code str) -> Result<serde_json::Value, Error<GetFormTranslationsGetError>> {
+    async fn get_form_translations<'database_id, 'form_id, 'language_code>(&self, database_id: &'database_id str, form_id: &'form_id str, language_code: &'language_code str) -> Result<models::TranslationDictionary, Error<GetFormTranslationsError>> {
         let local_var_configuration = &self.configuration;
 
         let local_var_client = &local_var_configuration.client;
@@ -538,18 +646,18 @@ impl DefaultApi for DefaultApiClient {
         if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
             match local_var_content_type {
                 ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
-                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `serde_json::Value`"))),
-                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `serde_json::Value`")))),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::TranslationDictionary`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::TranslationDictionary`")))),
             }
         } else {
-            let local_var_entity: Option<GetFormTranslationsGetError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_entity: Option<GetFormTranslationsError> = serde_json::from_str(&local_var_content).ok();
             let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
             Err(Error::ResponseError(local_var_error))
         }
     }
 
     /// Fetch the form and all its related forms (references).
-    async fn get_form_tree_get<'form_id>(&self, form_id: &'form_id str) -> Result<models::FormTree, Error<GetFormTreeGetError>> {
+    async fn get_form_tree<'form_id>(&self, form_id: &'form_id str) -> Result<models::FormTree, Error<GetFormTreeError>> {
         let local_var_configuration = &self.configuration;
 
         let local_var_client = &local_var_configuration.client;
@@ -583,14 +691,55 @@ impl DefaultApi for DefaultApiClient {
                 ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::FormTree`")))),
             }
         } else {
-            let local_var_entity: Option<GetFormTreeGetError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_entity: Option<GetFormTreeError> = serde_json::from_str(&local_var_content).ok();
             let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
             Err(Error::ResponseError(local_var_error))
         }
     }
 
-    /// List all databases the authenticated user has access to.
-    async fn get_user_databases_get<>(&self, ) -> Result<Vec<models::Database>, Error<GetUserDatabasesGetError>> {
+    /// Retrieves the status of a long-running job
+    async fn get_job_status<'job_id>(&self, job_id: &'job_id str) -> Result<models::JobStatus, Error<GetJobStatusError>> {
+        let local_var_configuration = &self.configuration;
+
+        let local_var_client = &local_var_configuration.client;
+
+        let local_var_uri_str = format!("{}/jobs/{job_id}", local_var_configuration.base_path, job_id=crate::apis::urlencode(job_id));
+        let mut local_var_req_builder = local_var_client.request(reqwest::Method::GET, local_var_uri_str.as_str());
+
+        if let Some(ref local_var_user_agent) = local_var_configuration.user_agent {
+            local_var_req_builder = local_var_req_builder.header(reqwest::header::USER_AGENT, local_var_user_agent.clone());
+        }
+        if let Some(ref local_var_token) = local_var_configuration.bearer_access_token {
+            local_var_req_builder = local_var_req_builder.bearer_auth(local_var_token.to_owned());
+        };
+
+        let local_var_req = local_var_req_builder.build()?;
+        let local_var_resp = local_var_client.execute(local_var_req).await?;
+
+        let local_var_status = local_var_resp.status();
+        let local_var_content_type = local_var_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream");
+        let local_var_content_type = super::ContentType::from(local_var_content_type);
+        let local_var_content = local_var_resp.text().await?;
+
+        if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
+            match local_var_content_type {
+                ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::JobStatus`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::JobStatus`")))),
+            }
+        } else {
+            let local_var_entity: Option<GetJobStatusError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
+            Err(Error::ResponseError(local_var_error))
+        }
+    }
+
+    /// Gets all the databases that the authenticated user owns, or that have been shared with the authenticated user.
+    async fn get_user_databases<>(&self, ) -> Result<Vec<models::GetDatabasesResponse>, Error<GetUserDatabasesError>> {
         let local_var_configuration = &self.configuration;
 
         let local_var_client = &local_var_configuration.client;
@@ -620,18 +769,60 @@ impl DefaultApi for DefaultApiClient {
         if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
             match local_var_content_type {
                 ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
-                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `Vec&lt;models::Database&gt;`"))),
-                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `Vec&lt;models::Database&gt;`")))),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `Vec&lt;models::GetDatabasesResponse&gt;`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `Vec&lt;models::GetDatabasesResponse&gt;`")))),
             }
         } else {
-            let local_var_entity: Option<GetUserDatabasesGetError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_entity: Option<GetUserDatabasesError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
+            Err(Error::ResponseError(local_var_error))
+        }
+    }
+
+    /// Check the status of a user's email before adding them to a database.
+    async fn preflight_database_user<'database_id, 'add_user_request>(&self, database_id: &'database_id str, add_user_request: Option<models::AddUserRequest>) -> Result<models::UserPreflightResponse, Error<PreflightDatabaseUserError>> {
+        let local_var_configuration = &self.configuration;
+
+        let local_var_client = &local_var_configuration.client;
+
+        let local_var_uri_str = format!("{}/databases/{database_id}/users/preflight", local_var_configuration.base_path, database_id=crate::apis::urlencode(database_id));
+        let mut local_var_req_builder = local_var_client.request(reqwest::Method::POST, local_var_uri_str.as_str());
+
+        if let Some(ref local_var_user_agent) = local_var_configuration.user_agent {
+            local_var_req_builder = local_var_req_builder.header(reqwest::header::USER_AGENT, local_var_user_agent.clone());
+        }
+        if let Some(ref local_var_token) = local_var_configuration.bearer_access_token {
+            local_var_req_builder = local_var_req_builder.bearer_auth(local_var_token.to_owned());
+        };
+        local_var_req_builder = local_var_req_builder.json(&add_user_request);
+
+        let local_var_req = local_var_req_builder.build()?;
+        let local_var_resp = local_var_client.execute(local_var_req).await?;
+
+        let local_var_status = local_var_resp.status();
+        let local_var_content_type = local_var_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream");
+        let local_var_content_type = super::ContentType::from(local_var_content_type);
+        let local_var_content = local_var_resp.text().await?;
+
+        if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
+            match local_var_content_type {
+                ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::UserPreflightResponse`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::UserPreflightResponse`")))),
+            }
+        } else {
+            let local_var_entity: Option<PreflightDatabaseUserError> = serde_json::from_str(&local_var_content).ok();
             let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
             Err(Error::ResponseError(local_var_error))
         }
     }
 
     /// Queries records as rows using column expressions, optional filter formula, filter sets, and sorting.
-    async fn query_rows_post<'query_rows_request>(&self, query_rows_request: models::QueryRowsRequest) -> Result<Vec<std::collections::HashMap<String, serde_json::Value>>, Error<QueryRowsPostError>> {
+    async fn query_rows<'query_rows_request>(&self, query_rows_request: models::QueryRowsRequest) -> Result<Vec<std::collections::HashMap<String, serde_json::Value>>, Error<QueryRowsError>> {
         let local_var_configuration = &self.configuration;
 
         let local_var_client = &local_var_configuration.client;
@@ -666,14 +857,97 @@ impl DefaultApi for DefaultApiClient {
                 ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `Vec&lt;std::collections::HashMap&lt;String, serde_json::Value&gt;&gt;`")))),
             }
         } else {
-            let local_var_entity: Option<QueryRowsPostError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_entity: Option<QueryRowsError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
+            Err(Error::ResponseError(local_var_error))
+        }
+    }
+
+    /// Creates a direct upload staging slot and returns an upload URL and import id.
+    async fn stage_import_direct<>(&self, ) -> Result<models::StageImportResponse, Error<StageImportDirectError>> {
+        let local_var_configuration = &self.configuration;
+
+        let local_var_client = &local_var_configuration.client;
+
+        let local_var_uri_str = format!("{}/imports/stage/direct", local_var_configuration.base_path);
+        let mut local_var_req_builder = local_var_client.request(reqwest::Method::POST, local_var_uri_str.as_str());
+
+        if let Some(ref local_var_user_agent) = local_var_configuration.user_agent {
+            local_var_req_builder = local_var_req_builder.header(reqwest::header::USER_AGENT, local_var_user_agent.clone());
+        }
+        if let Some(ref local_var_token) = local_var_configuration.bearer_access_token {
+            local_var_req_builder = local_var_req_builder.bearer_auth(local_var_token.to_owned());
+        };
+
+        let local_var_req = local_var_req_builder.build()?;
+        let local_var_resp = local_var_client.execute(local_var_req).await?;
+
+        let local_var_status = local_var_resp.status();
+        let local_var_content_type = local_var_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream");
+        let local_var_content_type = super::ContentType::from(local_var_content_type);
+        let local_var_content = local_var_resp.text().await?;
+
+        if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
+            match local_var_content_type {
+                ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::StageImportResponse`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::StageImportResponse`")))),
+            }
+        } else {
+            let local_var_entity: Option<StageImportDirectError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
+            Err(Error::ResponseError(local_var_error))
+        }
+    }
+
+    /// Starts a new long-running job
+    async fn start_job<'job_request>(&self, job_request: Option<models::JobRequest>) -> Result<models::JobStatus, Error<StartJobError>> {
+        let local_var_configuration = &self.configuration;
+
+        let local_var_client = &local_var_configuration.client;
+
+        let local_var_uri_str = format!("{}/jobs", local_var_configuration.base_path);
+        let mut local_var_req_builder = local_var_client.request(reqwest::Method::POST, local_var_uri_str.as_str());
+
+        if let Some(ref local_var_user_agent) = local_var_configuration.user_agent {
+            local_var_req_builder = local_var_req_builder.header(reqwest::header::USER_AGENT, local_var_user_agent.clone());
+        }
+        if let Some(ref local_var_token) = local_var_configuration.bearer_access_token {
+            local_var_req_builder = local_var_req_builder.bearer_auth(local_var_token.to_owned());
+        };
+        local_var_req_builder = local_var_req_builder.json(&job_request);
+
+        let local_var_req = local_var_req_builder.build()?;
+        let local_var_resp = local_var_client.execute(local_var_req).await?;
+
+        let local_var_status = local_var_resp.status();
+        let local_var_content_type = local_var_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream");
+        let local_var_content_type = super::ContentType::from(local_var_content_type);
+        let local_var_content = local_var_resp.text().await?;
+
+        if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
+            match local_var_content_type {
+                ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::JobStatus`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::JobStatus`")))),
+            }
+        } else {
+            let local_var_entity: Option<StartJobError> = serde_json::from_str(&local_var_content).ok();
             let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
             Err(Error::ResponseError(local_var_error))
         }
     }
 
     /// Modify database-level settings (e.g., enabled languages).
-    async fn update_database_post<'database_id, 'update_database_dto>(&self, database_id: &'database_id str, update_database_dto: Option<models::UpdateDatabaseDto>) -> Result<serde_json::Value, Error<UpdateDatabasePostError>> {
+    async fn update_database<'database_id, 'update_database_request>(&self, database_id: &'database_id str, update_database_request: Option<models::UpdateDatabaseRequest>) -> Result<models::Database, Error<UpdateDatabaseError>> {
         let local_var_configuration = &self.configuration;
 
         let local_var_client = &local_var_configuration.client;
@@ -687,7 +961,7 @@ impl DefaultApi for DefaultApiClient {
         if let Some(ref local_var_token) = local_var_configuration.bearer_access_token {
             local_var_req_builder = local_var_req_builder.bearer_auth(local_var_token.to_owned());
         };
-        local_var_req_builder = local_var_req_builder.json(&update_database_dto);
+        local_var_req_builder = local_var_req_builder.json(&update_database_request);
 
         let local_var_req = local_var_req_builder.build()?;
         let local_var_resp = local_var_client.execute(local_var_req).await?;
@@ -704,18 +978,18 @@ impl DefaultApi for DefaultApiClient {
         if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
             match local_var_content_type {
                 ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
-                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `serde_json::Value`"))),
-                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `serde_json::Value`")))),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::Database`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::Database`")))),
             }
         } else {
-            let local_var_entity: Option<UpdateDatabasePostError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_entity: Option<UpdateDatabaseError> = serde_json::from_str(&local_var_content).ok();
             let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
             Err(Error::ResponseError(local_var_error))
         }
     }
 
     /// Update global translations for a specific database.
-    async fn update_database_translations_post<'database_id, 'language_code, 'update_database_translations_dto>(&self, database_id: &'database_id str, language_code: &'language_code str, update_database_translations_dto: Option<models::UpdateDatabaseTranslationsDto>) -> Result<serde_json::Value, Error<UpdateDatabaseTranslationsPostError>> {
+    async fn update_database_translations<'database_id, 'language_code, 'update_translations_request>(&self, database_id: &'database_id str, language_code: &'language_code str, update_translations_request: Option<models::UpdateTranslationsRequest>) -> Result<models::MessageResponse, Error<UpdateDatabaseTranslationsError>> {
         let local_var_configuration = &self.configuration;
 
         let local_var_client = &local_var_configuration.client;
@@ -729,7 +1003,7 @@ impl DefaultApi for DefaultApiClient {
         if let Some(ref local_var_token) = local_var_configuration.bearer_access_token {
             local_var_req_builder = local_var_req_builder.bearer_auth(local_var_token.to_owned());
         };
-        local_var_req_builder = local_var_req_builder.json(&update_database_translations_dto);
+        local_var_req_builder = local_var_req_builder.json(&update_translations_request);
 
         let local_var_req = local_var_req_builder.build()?;
         let local_var_resp = local_var_client.execute(local_var_req).await?;
@@ -746,18 +1020,18 @@ impl DefaultApi for DefaultApiClient {
         if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
             match local_var_content_type {
                 ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
-                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `serde_json::Value`"))),
-                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `serde_json::Value`")))),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::MessageResponse`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::MessageResponse`")))),
             }
         } else {
-            let local_var_entity: Option<UpdateDatabaseTranslationsPostError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_entity: Option<UpdateDatabaseTranslationsError> = serde_json::from_str(&local_var_content).ok();
             let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
             Err(Error::ResponseError(local_var_error))
         }
     }
 
     /// Modify the assigned role for an existing database user.
-    async fn update_database_user_role_post<'database_id, 'user_id, 'update_database_user_role_dto>(&self, database_id: &'database_id str, user_id: &'user_id str, update_database_user_role_dto: Option<models::UpdateDatabaseUserRoleDto>) -> Result<serde_json::Value, Error<UpdateDatabaseUserRolePostError>> {
+    async fn update_database_user_role<'database_id, 'user_id, 'update_user_request>(&self, database_id: &'database_id str, user_id: &'user_id str, update_user_request: Option<models::UpdateUserRequest>) -> Result<models::User, Error<UpdateDatabaseUserRoleError>> {
         let local_var_configuration = &self.configuration;
 
         let local_var_client = &local_var_configuration.client;
@@ -771,7 +1045,7 @@ impl DefaultApi for DefaultApiClient {
         if let Some(ref local_var_token) = local_var_configuration.bearer_access_token {
             local_var_req_builder = local_var_req_builder.bearer_auth(local_var_token.to_owned());
         };
-        local_var_req_builder = local_var_req_builder.json(&update_database_user_role_dto);
+        local_var_req_builder = local_var_req_builder.json(&update_user_request);
 
         let local_var_req = local_var_req_builder.build()?;
         let local_var_resp = local_var_client.execute(local_var_req).await?;
@@ -788,18 +1062,18 @@ impl DefaultApi for DefaultApiClient {
         if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
             match local_var_content_type {
                 ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
-                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `serde_json::Value`"))),
-                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `serde_json::Value`")))),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::User`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::User`")))),
             }
         } else {
-            let local_var_entity: Option<UpdateDatabaseUserRolePostError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_entity: Option<UpdateDatabaseUserRoleError> = serde_json::from_str(&local_var_content).ok();
             let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
             Err(Error::ResponseError(local_var_error))
         }
     }
 
     /// Bulk create, update, or delete records across one or more forms.
-    async fn update_form_records_post<'update_form_records_dto>(&self, update_form_records_dto: Option<models::UpdateFormRecordsDto>) -> Result<(), Error<UpdateFormRecordsPostError>> {
+    async fn update_form_records<'record_update_request>(&self, record_update_request: Option<models::RecordUpdateRequest>) -> Result<(), Error<UpdateFormRecordsError>> {
         let local_var_configuration = &self.configuration;
 
         let local_var_client = &local_var_configuration.client;
@@ -813,7 +1087,7 @@ impl DefaultApi for DefaultApiClient {
         if let Some(ref local_var_token) = local_var_configuration.bearer_access_token {
             local_var_req_builder = local_var_req_builder.bearer_auth(local_var_token.to_owned());
         };
-        local_var_req_builder = local_var_req_builder.json(&update_form_records_dto);
+        local_var_req_builder = local_var_req_builder.json(&record_update_request);
 
         let local_var_req = local_var_req_builder.build()?;
         let local_var_resp = local_var_client.execute(local_var_req).await?;
@@ -824,14 +1098,14 @@ impl DefaultApi for DefaultApiClient {
         if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
             Ok(())
         } else {
-            let local_var_entity: Option<UpdateFormRecordsPostError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_entity: Option<UpdateFormRecordsError> = serde_json::from_str(&local_var_content).ok();
             let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
             Err(Error::ResponseError(local_var_error))
         }
     }
 
     /// Push a modified schema back to the server to update a form's design.
-    async fn update_form_schema_post<'form_id, 'form_schema>(&self, form_id: &'form_id str, form_schema: Option<models::FormSchema>) -> Result<serde_json::Value, Error<UpdateFormSchemaPostError>> {
+    async fn update_form_schema<'form_id, 'form_schema>(&self, form_id: &'form_id str, form_schema: Option<models::FormSchema>) -> Result<models::AddUpdateFormResponse, Error<UpdateFormSchemaError>> {
         let local_var_configuration = &self.configuration;
 
         let local_var_client = &local_var_configuration.client;
@@ -862,23 +1136,23 @@ impl DefaultApi for DefaultApiClient {
         if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
             match local_var_content_type {
                 ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
-                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `serde_json::Value`"))),
-                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `serde_json::Value`")))),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::AddUpdateFormResponse`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::AddUpdateFormResponse`")))),
             }
         } else {
-            let local_var_entity: Option<UpdateFormSchemaPostError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_entity: Option<UpdateFormSchemaError> = serde_json::from_str(&local_var_content).ok();
             let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
             Err(Error::ResponseError(local_var_error))
         }
     }
 
     /// Apply new translations to a specific form and its fields.
-    async fn update_form_translations_post<'database_id, 'form_id, 'language_code, 'update_database_translations_dto>(&self, database_id: Option<&'database_id str>, form_id: Option<&'form_id str>, language_code: Option<&'language_code str>, update_database_translations_dto: Option<models::UpdateDatabaseTranslationsDto>) -> Result<serde_json::Value, Error<UpdateFormTranslationsPostError>> {
+    async fn update_form_schema_translations<'form_id, 'language_code, 'update_translations_request>(&self, form_id: &'form_id str, language_code: &'language_code str, update_translations_request: Option<models::UpdateTranslationsRequest>) -> Result<models::MessageResponse, Error<UpdateFormSchemaTranslationsError>> {
         let local_var_configuration = &self.configuration;
 
         let local_var_client = &local_var_configuration.client;
 
-        let local_var_uri_str = format!("{}/databases/translations/{database_id}/form/{form_id}/{language_code}", local_var_configuration.base_path, database_id=crate::apis::urlencode(database_id.unwrap()), form_id=crate::apis::urlencode(form_id.unwrap()), language_code=crate::apis::urlencode(language_code.unwrap()));
+        let local_var_uri_str = format!("{}/form/{form_id}/schema/translations/{language_code}", local_var_configuration.base_path, form_id=crate::apis::urlencode(form_id), language_code=crate::apis::urlencode(language_code));
         let mut local_var_req_builder = local_var_client.request(reqwest::Method::POST, local_var_uri_str.as_str());
 
         if let Some(ref local_var_user_agent) = local_var_configuration.user_agent {
@@ -887,7 +1161,7 @@ impl DefaultApi for DefaultApiClient {
         if let Some(ref local_var_token) = local_var_configuration.bearer_access_token {
             local_var_req_builder = local_var_req_builder.bearer_auth(local_var_token.to_owned());
         };
-        local_var_req_builder = local_var_req_builder.json(&update_database_translations_dto);
+        local_var_req_builder = local_var_req_builder.json(&update_translations_request);
 
         let local_var_req = local_var_req_builder.build()?;
         let local_var_resp = local_var_client.execute(local_var_req).await?;
@@ -904,53 +1178,11 @@ impl DefaultApi for DefaultApiClient {
         if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
             match local_var_content_type {
                 ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
-                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `serde_json::Value`"))),
-                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `serde_json::Value`")))),
+                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::MessageResponse`"))),
+                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::MessageResponse`")))),
             }
         } else {
-            let local_var_entity: Option<UpdateFormTranslationsPostError> = serde_json::from_str(&local_var_content).ok();
-            let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
-            Err(Error::ResponseError(local_var_error))
-        }
-    }
-
-    /// Check the status of a user's email before adding them to a database.
-    async fn user_preflight_post<'database_id, 'user_preflight_dto>(&self, database_id: &'database_id str, user_preflight_dto: Option<models::UserPreflightDto>) -> Result<models::UserPreflightResponse, Error<UserPreflightPostError>> {
-        let local_var_configuration = &self.configuration;
-
-        let local_var_client = &local_var_configuration.client;
-
-        let local_var_uri_str = format!("{}/databases/{database_id}/users/preflight", local_var_configuration.base_path, database_id=crate::apis::urlencode(database_id));
-        let mut local_var_req_builder = local_var_client.request(reqwest::Method::POST, local_var_uri_str.as_str());
-
-        if let Some(ref local_var_user_agent) = local_var_configuration.user_agent {
-            local_var_req_builder = local_var_req_builder.header(reqwest::header::USER_AGENT, local_var_user_agent.clone());
-        }
-        if let Some(ref local_var_token) = local_var_configuration.bearer_access_token {
-            local_var_req_builder = local_var_req_builder.bearer_auth(local_var_token.to_owned());
-        };
-        local_var_req_builder = local_var_req_builder.json(&user_preflight_dto);
-
-        let local_var_req = local_var_req_builder.build()?;
-        let local_var_resp = local_var_client.execute(local_var_req).await?;
-
-        let local_var_status = local_var_resp.status();
-        let local_var_content_type = local_var_resp
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("application/octet-stream");
-        let local_var_content_type = super::ContentType::from(local_var_content_type);
-        let local_var_content = local_var_resp.text().await?;
-
-        if !local_var_status.is_client_error() && !local_var_status.is_server_error() {
-            match local_var_content_type {
-                ContentType::Json => serde_json::from_str(&local_var_content).map_err(Error::from),
-                ContentType::Text => return Err(Error::from(serde_json::Error::custom("Received `text/plain` content type response that cannot be converted to `models::UserPreflightResponse`"))),
-                ContentType::Unsupported(local_var_unknown_type) => return Err(Error::from(serde_json::Error::custom(format!("Received `{local_var_unknown_type}` content type response that cannot be converted to `models::UserPreflightResponse`")))),
-            }
-        } else {
-            let local_var_entity: Option<UserPreflightPostError> = serde_json::from_str(&local_var_content).ok();
+            let local_var_entity: Option<UpdateFormSchemaTranslationsError> = serde_json::from_str(&local_var_content).ok();
             let local_var_error = ResponseContent { status: local_var_status, content: local_var_content, entity: local_var_entity };
             Err(Error::ResponseError(local_var_error))
         }
@@ -958,163 +1190,203 @@ impl DefaultApi for DefaultApiClient {
 
 }
 
-/// struct for typed errors of method [`DefaultApi::add_database_post`]
+/// struct for typed errors of method [`DefaultApi::add_database`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum AddDatabasePostError {
-    Status401(models::ErrorResponse),
+pub enum AddDatabaseError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`DefaultApi::add_database_user_post`]
+/// struct for typed errors of method [`DefaultApi::add_database_user`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum AddDatabaseUserPostError {
-    Status401(models::ErrorResponse),
+pub enum AddDatabaseUserError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`DefaultApi::add_form_post`]
+/// struct for typed errors of method [`DefaultApi::add_form`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum AddFormPostError {
-    Status401(models::ErrorResponse),
+pub enum AddFormError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`DefaultApi::delete_database_user_delete`]
+/// struct for typed errors of method [`DefaultApi::audit_database`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum DeleteDatabaseUserDeleteError {
-    Status401(models::ErrorResponse),
+pub enum AuditDatabaseError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`DefaultApi::get_database_translations_get`]
+/// struct for typed errors of method [`DefaultApi::delete_database`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum GetDatabaseTranslationsGetError {
-    Status401(models::ErrorResponse),
+pub enum DeleteDatabaseError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`DefaultApi::get_database_tree_get`]
+/// struct for typed errors of method [`DefaultApi::delete_database_user`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum GetDatabaseTreeGetError {
-    Status401(models::ErrorResponse),
+pub enum DeleteDatabaseUserError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`DefaultApi::get_database_users_get`]
+/// struct for typed errors of method [`DefaultApi::get_database_translations`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum GetDatabaseUsersGetError {
-    Status401(models::ErrorResponse),
+pub enum GetDatabaseTranslationsError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`DefaultApi::get_form_get`]
+/// struct for typed errors of method [`DefaultApi::get_database_tree`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum GetFormGetError {
-    Status401(models::ErrorResponse),
+pub enum GetDatabaseTreeError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`DefaultApi::get_form_schema_get`]
+/// struct for typed errors of method [`DefaultApi::get_database_users`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum GetFormSchemaGetError {
-    Status401(models::ErrorResponse),
+pub enum GetDatabaseUsersError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`DefaultApi::get_form_translations_get`]
+/// struct for typed errors of method [`DefaultApi::get_form_records`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum GetFormTranslationsGetError {
-    Status401(models::ErrorResponse),
+pub enum GetFormRecordsError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`DefaultApi::get_form_tree_get`]
+/// struct for typed errors of method [`DefaultApi::get_form_schema`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum GetFormTreeGetError {
-    Status401(models::ErrorResponse),
+pub enum GetFormSchemaError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`DefaultApi::get_user_databases_get`]
+/// struct for typed errors of method [`DefaultApi::get_form_translations`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum GetUserDatabasesGetError {
-    Status401(models::ErrorResponse),
+pub enum GetFormTranslationsError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`DefaultApi::query_rows_post`]
+/// struct for typed errors of method [`DefaultApi::get_form_tree`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum QueryRowsPostError {
-    Status401(models::ErrorResponse),
+pub enum GetFormTreeError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`DefaultApi::update_database_post`]
+/// struct for typed errors of method [`DefaultApi::get_job_status`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum UpdateDatabasePostError {
-    Status401(models::ErrorResponse),
+pub enum GetJobStatusError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`DefaultApi::update_database_translations_post`]
+/// struct for typed errors of method [`DefaultApi::get_user_databases`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum UpdateDatabaseTranslationsPostError {
-    Status401(models::ErrorResponse),
+pub enum GetUserDatabasesError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`DefaultApi::update_database_user_role_post`]
+/// struct for typed errors of method [`DefaultApi::preflight_database_user`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum UpdateDatabaseUserRolePostError {
-    Status401(models::ErrorResponse),
+pub enum PreflightDatabaseUserError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`DefaultApi::update_form_records_post`]
+/// struct for typed errors of method [`DefaultApi::query_rows`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum UpdateFormRecordsPostError {
-    Status401(models::ErrorResponse),
+pub enum QueryRowsError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`DefaultApi::update_form_schema_post`]
+/// struct for typed errors of method [`DefaultApi::stage_import_direct`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum UpdateFormSchemaPostError {
-    Status401(models::ErrorResponse),
+pub enum StageImportDirectError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`DefaultApi::update_form_translations_post`]
+/// struct for typed errors of method [`DefaultApi::start_job`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum UpdateFormTranslationsPostError {
-    Status401(models::ErrorResponse),
+pub enum StartJobError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`DefaultApi::user_preflight_post`]
+/// struct for typed errors of method [`DefaultApi::update_database`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum UserPreflightPostError {
-    Status401(models::ErrorResponse),
+pub enum UpdateDatabaseError {
+    Status401(models::MessageResponse),
+    UnknownValue(serde_json::Value),
+}
+
+/// struct for typed errors of method [`DefaultApi::update_database_translations`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UpdateDatabaseTranslationsError {
+    Status401(models::MessageResponse),
+    UnknownValue(serde_json::Value),
+}
+
+/// struct for typed errors of method [`DefaultApi::update_database_user_role`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UpdateDatabaseUserRoleError {
+    Status401(models::MessageResponse),
+    UnknownValue(serde_json::Value),
+}
+
+/// struct for typed errors of method [`DefaultApi::update_form_records`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UpdateFormRecordsError {
+    Status401(models::MessageResponse),
+    UnknownValue(serde_json::Value),
+}
+
+/// struct for typed errors of method [`DefaultApi::update_form_schema`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UpdateFormSchemaError {
+    Status401(models::MessageResponse),
+    UnknownValue(serde_json::Value),
+}
+
+/// struct for typed errors of method [`DefaultApi::update_form_schema_translations`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UpdateFormSchemaTranslationsError {
+    Status401(models::MessageResponse),
     UnknownValue(serde_json::Value),
 }
 
