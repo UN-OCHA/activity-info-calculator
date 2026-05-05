@@ -27,8 +27,6 @@ use std::time::Instant;
 
 const CALCULATION_FORMULAS_FORM_PREFIX: &str = "0.3.4";
 const USE_QUERY_ROWS_FETCH: bool = true;
-const UPDATE_FORM_RECORDS_BATCH_SIZE: usize = 300;
-const UPDATE_FORM_RECORDS_MAX_CONCURRENCY: usize = 2;
 
 /* ---------- Models ---------- */
 
@@ -1113,7 +1111,7 @@ impl ExternalCalculationRunner {
     async fn apply_updates(
         &self,
         exec_ctx: &FormulaExecutionContext<'_>,
-        mut updates: Vec<RecordUpdateDto>,
+        updates: Vec<RecordUpdateDto>,
     ) -> Result<()> {
         let updates_count = updates.len();
         if updates_count == 0 {
@@ -1129,21 +1127,11 @@ impl ExternalCalculationRunner {
             exec_ctx.formula_record.repeat
         );
 
-        let batch_count = updates_count.div_ceil(UPDATE_FORM_RECORDS_BATCH_SIZE);
-        tracing::debug!(
-            "sending {} update_form_records batch(es) with batch_size={} and max_concurrency={}",
-            batch_count,
-            UPDATE_FORM_RECORDS_BATCH_SIZE,
-            UPDATE_FORM_RECORDS_MAX_CONCURRENCY
-        );
-        for batch_idx in 0..batch_count {
-            let split_at = updates.len().saturating_sub(UPDATE_FORM_RECORDS_BATCH_SIZE);
-            let batch = updates.split_off(split_at);
-            self.transport
-                .update_form_records(UpdateFormRecordsDto { changes: batch })
-                .await
-                .with_context(|| format!("failed update_form_records batch {}", batch_idx + 1))?;
-        }
+        tracing::debug!("sending update_form_records call for {} updates", updates_count);
+        self.transport
+            .update_form_records(UpdateFormRecordsDto { changes: updates })
+            .await
+            .context("failed update_form_records call")?;
 
         tracing::info!(
             "updated {} form records in form {} (formula {}, repeat {}/{})",

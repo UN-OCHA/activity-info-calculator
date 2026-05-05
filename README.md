@@ -35,6 +35,7 @@ The repository root is a virtual workspace (`Cargo.toml` with `[workspace]` only
 Optional:
 
 - `RUST_LOG` — tracing filter (defaults to `info` in the CLI)
+- `AIC_BASE_URL` (or `API_BASE_URL`) — ActivityInfo instance base URL (for example `https://3w.humanitarianaction.info`). The CLI appends `/resources` automatically.
 
 ## Run (CLI)
 

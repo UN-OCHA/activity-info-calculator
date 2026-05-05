@@ -9,6 +9,13 @@ use openapi_activityinfo::apis::{configuration::Configuration, ApiClient};
 use std::sync::Arc;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
+fn env_opt(var_name: &str) -> Option<String> {
+    std::env::var(var_name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
 struct Args {
@@ -49,6 +56,10 @@ async fn main() -> Result<()> {
     let mut api_config = Configuration::default();
     api_config.bearer_access_token =
         Some(std::env::var("API_TOKEN").expect("Missing API_TOKEN env var"));
+    if let Some(base_url) = env_opt("AIC_BASE_URL").or_else(|| env_opt("API_BASE_URL")) {
+        api_config.base_path = format!("{}/resources", base_url.trim_end_matches('/'));
+    }
+    tracing::info!("using ActivityInfo API base path {}", api_config.base_path);
     let api_config = Arc::new(api_config);
     let transport = Arc::new(ReqwestTransport::new(
         Arc::new(ApiClient::new(api_config.clone())),
