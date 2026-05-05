@@ -11,7 +11,7 @@ pub struct SchedulerConfig {
 pub async fn load_config(path: &Path) -> Result<SchedulerConfig, AICSchedulerError> {
     let contents = tokio::fs::read(path)
         .await
-        .map_err(|e| AICSchedulerError::ConfigNotFound {
+        .map_err(|_| AICSchedulerError::ConfigNotFound {
             path: path.to_str().unwrap().to_string(),
         })?;
     serde_yaml::from_slice(&contents)

@@ -67,14 +67,14 @@ pub struct Database {
     pub grants: Option<Vec<models::Grant>>,
     /// 
     #[serde(rename = "billingAccountId")]
-    pub billing_account_id: i32,
+    pub billing_account_id: i64,
     /// The billing plan name under which this database falls. The billing plan can have an affect on which features are avialable within this database.
     #[serde(rename = "billingPlan")]
     pub billing_plan: String,
 }
 
 impl Database {
-    pub fn new(database_id: String, user_id: String, version: String, label: String, owner_ref: models::UserRef, suspended: bool, role: models::UserRole, roles: Vec<models::DatabaseRole>, storage: String, published_template: bool, security_categories: Vec<models::SecurityCategory>, resources: Vec<models::DatabaseResource>, billing_account_id: i32, billing_plan: String) -> Database {
+    pub fn new(database_id: String, user_id: String, version: String, label: String, owner_ref: models::UserRef, suspended: bool, role: models::UserRole, roles: Vec<models::DatabaseRole>, storage: String, published_template: bool, security_categories: Vec<models::SecurityCategory>, resources: Vec<models::DatabaseResource>, billing_account_id: i64, billing_plan: String) -> Database {
         Database {
             database_id,
             user_id,

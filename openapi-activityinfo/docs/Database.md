@@ -22,7 +22,7 @@ Name | Type | Description | Notes
 **resources** | [**Vec<models::DatabaseResource>**](DatabaseResource.md) | The set of resources (folders, forms, and subforms) that belong to this database. | 
 **locks** | Option<[**Vec<models::DatabaseLock>**](DatabaseLock.md)> | The record locks that have been defined on this database. | [optional]
 **grants** | Option<[**Vec<models::Grant>**](Grant.md)> | The direct (non-role) permission grants that have been made to the requesting user for this database. | [optional]
-**billing_account_id** | **i32** |  | 
+**billing_account_id** | **i64** |  | 
 **billing_plan** | **String** | The billing plan name under which this database falls. The billing plan can have an affect on which features are avialable within this database. | 
 
 [[Back to Model list]](../README.md#documentation-for-models) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to README]](../README.md)

@@ -50,11 +50,11 @@ impl JobStatus {
 /// The job's current state
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 pub enum State {
-    #[serde(rename = "STARTED")]
+    #[serde(rename = "started")]
     Started,
-    #[serde(rename = "COMPLETED")]
+    #[serde(rename = "completed")]
     Completed,
-    #[serde(rename = "FAILED")]
+    #[serde(rename = "failed")]
     Failed,
 }
 

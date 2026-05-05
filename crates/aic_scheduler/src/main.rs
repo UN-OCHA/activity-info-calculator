@@ -1,7 +1,7 @@
 use crate::config::load_config;
 use crate::error::AICSchedulerError;
 use aic_core::{ActivityInfoTransport, ReqwestTransport};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use dotenvy::dotenv;
 use openapi_activityinfo::apis::configuration::Configuration;
 use openapi_activityinfo::apis::ApiClient;
@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use tracing::{error, info, warn};
+use tracing::{error, info, info_span, warn};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -38,12 +38,43 @@ struct Args {
     /// Path to the aic executable
     #[arg(long, default_value = "aic")]
     aic_bin: String,
+
+    /// Log output format
+    #[arg(long, value_enum, default_value_t = LogFormat::Json)]
+    log_format: LogFormat,
+
+    /// Log output format for spawned aic process
+    #[arg(long, value_enum, default_value_t = LogFormat::Json)]
+    aic_log_format: LogFormat,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
+enum LogFormat {
+    Json,
+    Pretty,
+}
+
+impl LogFormat {
+    fn as_str(self) -> &'static str {
+        match self {
+            LogFormat::Json => "json",
+            LogFormat::Pretty => "pretty",
+        }
+    }
 }
 
 #[derive(Debug, serde::Deserialize)]
 struct EnqueuedJobOutput {
     db_id: String,
     job_id: String,
+}
+
+fn build_run_id() -> String {
+    let epoch_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    format!("aic-scheduler-{}-{}", std::process::id(), epoch_ms)
 }
 
 #[tokio::main]
@@ -54,19 +85,35 @@ async fn main() -> Result<(), Box<AICSchedulerError>> {
     // Set up logging, filtering logs with level INFO or above by default
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
-        .with(filter)
-        .init();
-
     // Parse arguments from the command line input
     let args = Args::parse();
+    let fmt_layer = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
+    match args.log_format {
+        LogFormat::Json => tracing_subscriber::registry()
+            .with(fmt_layer.json().with_current_span(true).flatten_event(true))
+            .with(filter)
+            .init(),
+        LogFormat::Pretty => tracing_subscriber::registry()
+            .with(fmt_layer.pretty())
+            .with(filter)
+            .init(),
+    }
+    let run_id = build_run_id();
+    let run_span = info_span!("run", component = "aic_scheduler", run_id = %run_id);
+    let _run_guard = run_span.enter();
+    info!(
+        event = "scheduler.run.start",
+        config_path = %args.config_path,
+        db_path = %args.db_path,
+        aic_bin = %args.aic_bin,
+        aic_log_format = args.aic_log_format.as_str()
+    );
 
     // Load and parse the scheduler configuration
     let configuration = match load_config(Path::new(&args.config_path)).await {
         Ok(config) => config,
         Err(err) => {
-            error!("could not load configuration: {}", err);
+            error!(event = "scheduler.config.load.failed", error = %err);
             std::process::exit(1);
         }
     };
@@ -104,26 +151,30 @@ async fn main() -> Result<(), Box<AICSchedulerError>> {
         .unwrap_or(DEFAULT_IGNORE_AUDIT_USER_EMAIL);
 
     for db_id in configuration.database_ids {
+        let db_span = info_span!("database", db_id = %db_id);
+        let _db_guard = db_span.enter();
         let result = maybe_schedule(
             &*db_id,
             connection.clone(),
             transport.clone(),
             args.aic_bin.as_str(),
+            args.aic_log_format,
             ignore_audit_user_email,
         )
         .await;
         match result {
             AICSchedulingResult::SchedulingSucceeded => {
-                info!("scheduled run for {}", db_id);
+                info!(event = "scheduler.db.scheduled");
             }
             AICSchedulingResult::SchedulingSkipped(reason) => {
-                info!("skipping {}: {}", db_id, reason);
+                info!(event = "scheduler.db.skipped", skip_reason = %reason);
             }
             AICSchedulingResult::SchedulingFailed(err) => {
-                error!("failed scheduling {}: {}", db_id, err);
+                error!(event = "scheduler.db.failed", error = %err);
             }
         }
     }
+    info!(event = "scheduler.run.finish");
 
     Ok(())
 }
@@ -140,8 +191,10 @@ async fn maybe_schedule(
     connection: Arc<Connection>,
     transport: Arc<dyn ActivityInfoTransport>,
     aic_bin: &str,
+    aic_log_format: LogFormat,
     ignore_audit_user_email: &str,
 ) -> AICSchedulingResult {
+    info!(event = "scheduler.db.evaluate.start", ignore_audit_user_email = %ignore_audit_user_email);
     match db_has_pending_batch_calls(db_id, connection.clone(), transport.clone()).await {
         Ok(has_pending_calls) => {
             if has_pending_calls {
@@ -174,7 +227,9 @@ async fn maybe_schedule(
         Ok(id) => id,
         Err(err) => return AICSchedulingResult::SchedulingFailed(err),
     };
-    let dispatch_result = dispatch_aic_and_record_handles(db_id, connection.clone(), aic_bin).await;
+    info!(event = "scheduler.db.dispatch.start", execution_id);
+    let dispatch_result =
+        dispatch_aic_and_record_handles(db_id, connection.clone(), aic_bin, aic_log_format).await;
     let final_status = match &dispatch_result {
         Ok(job_count) if *job_count > 0 => "dispatched_with_jobs",
         Ok(_) => "dispatched_no_jobs",
@@ -183,6 +238,10 @@ async fn maybe_schedule(
     if let Err(err) = update_execution_status(execution_id, final_status, connection.clone()) {
         return AICSchedulingResult::SchedulingFailed(err);
     }
+    info!(
+        event = "scheduler.db.dispatch.finish",
+        execution_id, final_status
+    );
 
     match dispatch_result {
         Ok(_) => AICSchedulingResult::SchedulingSucceeded,
@@ -194,10 +253,12 @@ async fn dispatch_aic_and_record_handles(
     db_id: &str,
     connection: Arc<Connection>,
     aic_bin: &str,
+    aic_log_format: LogFormat,
 ) -> Result<usize, AICSchedulerError> {
     let mut child = Command::new(aic_bin)
         .arg(db_id)
-        .arg("--wait-for-batch-jobs=false")
+        .arg("--log-format")
+        .arg(aic_log_format.as_str())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
@@ -225,11 +286,14 @@ async fn dispatch_aic_and_record_handles(
         })?;
         if parsed.db_id != db_id {
             warn!(
-                "ignoring enqueued job {}: expected db {}, got {}",
-                parsed.job_id, db_id, parsed.db_id
+                event = "scheduler.dispatch.job_id.mismatched_db",
+                expected_db_id = %db_id,
+                actual_db_id = %parsed.db_id,
+                job_id = %parsed.job_id
             );
             continue;
         }
+        let ingested_job_id = parsed.job_id.clone();
         connection
             .execute(
                 r#"
@@ -239,6 +303,7 @@ async fn dispatch_aic_and_record_handles(
                 [parsed.db_id, parsed.job_id],
             )
             .map_err(|err| AICSchedulerError::DBQueryFailed(err.to_string()))?;
+        info!(event = "scheduler.dispatch.job_id.ingested", job_id = %ingested_job_id);
         enqueued_jobs += 1;
     }
 
@@ -247,6 +312,11 @@ async fn dispatch_aic_and_record_handles(
         .await
         .map_err(|err| AICSchedulerError::ProcessExecutionFailed(err.to_string()))?;
     if status.success() {
+        info!(
+            event = "scheduler.dispatch.process.exited",
+            exit_code = status.code(),
+            enqueued_jobs_count = enqueued_jobs
+        );
         Ok(enqueued_jobs)
     } else {
         Err(AICSchedulerError::ProcessExecutionFailed(format!(
@@ -315,6 +385,7 @@ async fn db_has_pending_batch_calls(
         .map_err(|err| AICSchedulerError::DBQueryFailed(err.to_string()))?;
 
     let mut has_pending = false;
+    let mut pending_count = 0usize;
 
     for row in rows {
         let (id, handle) = row.map_err(|err| AICSchedulerError::DBQueryFailed(err.to_string()))?;
@@ -326,8 +397,9 @@ async fn db_has_pending_batch_calls(
             Some(State::Completed | State::Failed) => {
                 if batch_status.state == Some(State::Failed) {
                     warn!(
-                        "previous batch job call failed with error {:?}",
-                        batch_status.error
+                        event = "scheduler.batch.job.failed",
+                        job_id = %handle,
+                        error = ?batch_status.error
                     );
                 }
                 connection
@@ -340,9 +412,16 @@ async fn db_has_pending_batch_calls(
                     )
                     .map_err(|err| AICSchedulerError::DBQueryFailed(err.to_string()))?;
             }
-            Some(State::Started) | None => has_pending = true,
+            Some(State::Started) | None => {
+                has_pending = true;
+                pending_count += 1;
+            }
         }
     }
+    info!(
+        event = "scheduler.batch.pending.checked",
+        pending_count, has_pending
+    );
     Ok(has_pending)
 }
 
@@ -356,10 +435,10 @@ async fn db_has_recent_record_updates(
     let mut stmt = connection
         .prepare(
             r#"
-            SELECT strftime('%s', created_at)
+            SELECT CAST(strftime('%s', created_at) AS INTEGER)
             FROM executions
             WHERE db_id = ?1
-              AND status = 'completed'
+              AND status IN ('dispatched_with_jobs', 'dispatched_no_jobs')
             ORDER BY created_at DESC
             LIMIT 1
             "#,
@@ -371,18 +450,29 @@ async fn db_has_recent_record_updates(
         .optional()
         .map_err(|err| AICSchedulerError::DBQueryFailed(err.to_string()))?;
 
+    if latest_completed_execution.is_none() {
+        info!(
+            event = "scheduler.audit.no_previous_execution",
+            "no previous executions found for this database; treating as having recent updates"
+        );
+        return Ok(true);
+    }
+
     // Set upper bound to current time
-    let now = SystemTime::now()
+    let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
-        .as_secs() as i32;
+        .as_millis() as i64;
+    let end_time_ms = latest_completed_execution
+        .map(|ts_secs| ts_secs.saturating_mul(1_000))
+        .expect("latest_completed_execution is known to be Some at this point");
 
     let audit_logs = transport
         .audit_database(
             db_id,
             AuditDatabaseRequest {
-                start_time: now,
-                end_time: Some(latest_completed_execution.unwrap_or(0) as i32),
+                start_time: now_ms,
+                end_time: Some(end_time_ms),
                 resource_filter: None,
                 type_filter: Some(vec![TypeFilter::Record]),
             },
@@ -390,12 +480,29 @@ async fn db_has_recent_record_updates(
         .await
         .map_err(|err| AICSchedulerError::ActivityInfoQueryFailed(err.to_string()))?;
     Ok(match audit_logs.events {
-        Some(events) => events.iter().any(|event| {
-            event
-                .user
-                .as_ref()
-                .is_none_or(|user| user.email.as_str() != ignore_audit_user_email)
-        }),
+        Some(events) => {
+            let total_events = events.len();
+            let effective_events = events
+                .iter()
+                .filter(|event| {
+                    event
+                        .user
+                        .as_ref()
+                        .is_none_or(|user| user.email.as_str() != ignore_audit_user_email)
+                })
+                .count();
+            info!(
+                event = "scheduler.audit.events.evaluated",
+                audit_events_total = total_events,
+                audit_events_effective = effective_events
+            );
+            events.iter().any(|event| {
+                event
+                    .user
+                    .as_ref()
+                    .is_none_or(|user| user.email.as_str() != ignore_audit_user_email)
+            })
+        }
         None => false,
     })
 }

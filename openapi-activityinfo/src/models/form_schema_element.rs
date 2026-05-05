@@ -41,8 +41,8 @@ pub struct FormSchemaElement {
     #[serde(rename = "required")]
     pub required: bool,
     /// If true, this field is part of the form's natural key fields whose combination must be unique within the form
-    #[serde(rename = "key")]
-    pub key: bool,
+    #[serde(rename = "key", skip_serializing_if = "Option::is_none")]
+    pub key: Option<bool>,
     /// If true, the value for this field must be unique across the form's records
     #[serde(rename = "unique", skip_serializing_if = "Option::is_none")]
     pub unique: Option<bool>,
@@ -66,7 +66,7 @@ pub struct FormSchemaElement {
 }
 
 impl FormSchemaElement {
-    pub fn new(id: String, label: String, required: bool, key: bool, r#type: Type) -> FormSchemaElement {
+    pub fn new(id: String, label: String, required: bool, r#type: Type) -> FormSchemaElement {
         FormSchemaElement {
             id,
             code: None,
@@ -77,7 +77,7 @@ impl FormSchemaElement {
             data_entry_visible: None,
             table_visible: None,
             required,
-            key,
+            key: None,
             unique: None,
             read_only: None,
             default_value: None,

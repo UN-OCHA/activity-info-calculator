@@ -27,7 +27,7 @@ pub struct GetDatabasesResponse {
     pub owner_id: Option<String>,
     /// The id of the billing account to which this database belongs
     #[serde(rename = "billingAccountId", skip_serializing_if = "Option::is_none")]
-    pub billing_account_id: Option<i32>,
+    pub billing_account_id: Option<i64>,
     /// True if this database belongs to a billing account that has been suspended.
     #[serde(rename = "suspended", skip_serializing_if = "Option::is_none")]
     pub suspended: Option<bool>,

@@ -3,11 +3,13 @@
 
 use aic_core::{ExternalCalculationRunner, ReqwestTransport};
 use anyhow::Result;
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use dotenvy::dotenv;
 use openapi_activityinfo::apis::{configuration::Configuration, ApiClient};
 use serde::Serialize;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tracing::{info, info_span};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 fn env_opt(var_name: &str) -> Option<String> {
@@ -30,12 +32,30 @@ struct Args {
     /// Wait for batch import jobs to complete before exiting
     #[arg(long, default_value_t = false)]
     wait_for_batch_jobs: bool,
+
+    /// Log output format
+    #[arg(long, value_enum, default_value_t = LogFormat::Json)]
+    log_format: LogFormat,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
+enum LogFormat {
+    Json,
+    Pretty,
 }
 
 #[derive(Debug, Serialize)]
 struct EnqueuedJobOutput<'a> {
     db_id: &'a str,
     job_id: &'a str,
+}
+
+fn build_run_id() -> String {
+    let epoch_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    format!("aic-{}-{}", std::process::id(), epoch_ms)
 }
 
 /// Parses flags and database ids, processes them in order, exiting with code 2 when none are given.
@@ -47,13 +67,25 @@ async fn main() -> Result<()> {
     // Set up logging, filtering logs with level INFO or above by default
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
-        .with(filter)
-        .init();
-
     // Parse arguments from the command line input
     let args = Args::parse();
+
+    let fmt_layer = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
+    match args.log_format {
+        LogFormat::Json => tracing_subscriber::registry()
+            .with(
+                fmt_layer
+                    .json()
+                    .with_current_span(true)
+                    .flatten_event(true),
+            )
+            .with(filter)
+            .init(),
+        LogFormat::Pretty => tracing_subscriber::registry()
+            .with(fmt_layer.pretty())
+            .with(filter)
+            .init(),
+    }
 
     if args.db_ids.is_empty() {
         eprintln!("usage: aic <database_id>...");
@@ -61,7 +93,15 @@ async fn main() -> Result<()> {
         std::process::exit(2);
     }
 
-    tracing::info!("aic is starting for {} database(s)", args.db_ids.len());
+    let run_id = build_run_id();
+    let run_span = info_span!("run", component = "aic", run_id = %run_id);
+    let _run_guard = run_span.enter();
+    info!(
+        event = "aic.run.start",
+        db_count = args.db_ids.len(),
+        init_calcorder = args.init_calcorder,
+        wait_for_batch_jobs = args.wait_for_batch_jobs
+    );
 
     // Construct the ActivityInfo client with the API_TOKEN environment variable
     let mut api_config = Configuration::default();
@@ -77,25 +117,30 @@ async fn main() -> Result<()> {
     );
 
     for db_id in &args.db_ids {
-        tracing::info!("processing database {}", db_id);
+        let db_span = info_span!("database", db_id = %db_id);
+        let _db_guard = db_span.enter();
+        info!(event = "aic.db.start");
         let mut runner = ExternalCalculationRunner::new(db_id.as_str(), transport.clone()).await?;
         let run_result = runner.run(args.init_calcorder).await?;
         if !run_result.enqueued_job_ids.is_empty() {
-            tracing::info!(
-                "enqueued {} batch job(s) for {}: {}",
-                run_result.enqueued_job_ids.len(),
-                db_id,
-                run_result.enqueued_job_ids.join(",")
+            info!(
+                event = "aic.db.dispatch.enqueued_jobs",
+                enqueued_jobs_count = run_result.enqueued_job_ids.len()
             );
             for job_id in &run_result.enqueued_job_ids {
+                info!(event = "aic.batch.job.enqueued", job_id = %job_id);
                 let output = EnqueuedJobOutput {
                     db_id: db_id.as_str(),
                     job_id: job_id.as_str(),
                 };
                 println!("{}", serde_json::to_string(&output)?);
             }
+        } else {
+            info!(event = "aic.db.dispatch.no_jobs");
         }
+        info!(event = "aic.db.finish");
     }
+    info!(event = "aic.run.finish");
 
     Ok(())
 }

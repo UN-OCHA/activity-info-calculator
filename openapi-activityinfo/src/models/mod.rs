@@ -76,8 +76,6 @@ pub mod query_source;
 pub use self::query_source::QuerySource;
 pub mod range_inner;
 pub use self::range_inner::RangeInner;
-pub mod record_ref;
-pub use self::record_ref::RecordRef;
 pub mod record_update_change;
 pub use self::record_update_change::RecordUpdateChange;
 pub mod record_update_request;

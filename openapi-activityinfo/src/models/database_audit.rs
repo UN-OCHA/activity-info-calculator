@@ -18,17 +18,17 @@ pub struct DatabaseAudit {
     pub events: Option<Vec<models::DatabaseAuditEvents>>,
     /// The start time of the request, in milliseconds since the unix epoch. The results will include the first 100 - 150 events that occurred before this time.
     #[serde(rename = "startTime")]
-    pub start_time: i32,
+    pub start_time: i64,
     /// The end time of the request, in milliseconds since the unix epoch. The results will include the events that occurred after the end time and before the start time.
     #[serde(rename = "endTime")]
-    pub end_time: i32,
+    pub end_time: i64,
     /// True if there are more events earlier than endTime available, but not included in this response. Submit a new request with a startTime equal to the endTime to fetch the next batch.
     #[serde(rename = "moreEvents")]
     pub more_events: bool,
 }
 
 impl DatabaseAudit {
-    pub fn new(start_time: i32, end_time: i32, more_events: bool) -> DatabaseAudit {
+    pub fn new(start_time: i64, end_time: i64, more_events: bool) -> DatabaseAudit {
         DatabaseAudit {
             events: None,
             start_time,

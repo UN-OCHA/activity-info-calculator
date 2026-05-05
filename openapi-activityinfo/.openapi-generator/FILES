@@ -42,7 +42,6 @@ docs/QueryRowsRequest.md
 docs/QuerySort.md
 docs/QuerySource.md
 docs/RangeInner.md
-docs/RecordRef.md
 docs/RecordUpdateChange.md
 docs/RecordUpdateRequest.md
 docs/SecurityCategory.md
@@ -102,7 +101,6 @@ src/models/query_rows_request.rs
 src/models/query_sort.rs
 src/models/query_source.rs
 src/models/range_inner.rs
-src/models/record_ref.rs
 src/models/record_update_change.rs
 src/models/record_update_request.rs
 src/models/security_category.rs

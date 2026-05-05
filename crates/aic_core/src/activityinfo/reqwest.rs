@@ -186,11 +186,29 @@ impl ReqwestTransport {
     }
 
     async fn stage_import(&self) -> Result<StageImportResponse> {
-        self.inner
-            .default_api()
-            .stage_import_direct()
+        let url = format!("{}/imports/stage/direct", self.configuration.base_path);
+        let mut request = self
+            .configuration
+            .client
+            .post(url)
+            .header("content-length", "0")
+            .body(Vec::<u8>::new());
+        if let Some(user_agent) = &self.configuration.user_agent {
+            request = request.header("user-agent", user_agent.as_str());
+        }
+        if let Some(token) = &self.configuration.bearer_access_token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        let response = request
+            .send()
             .await
-            .map_err(|e| anyhow::anyhow!("stage_import_direct: {e:?}"))
+            .context("stage_import_direct request failed")?
+            .error_for_status()
+            .context("stage_import_direct returned non-success status")?;
+        response
+            .json::<StageImportResponse>()
+            .await
+            .context("stage_import_direct returned invalid response body")
     }
 
     async fn upload_staged_import(&self, upload_url: &str, payload: String) -> Result<()> {
@@ -298,22 +316,37 @@ impl ReqwestTransport {
         form_id: &str,
         changes: &[RecordUpdateChange],
     ) -> Result<Vec<RecordUpdateChange>> {
-        let schema = self
+        let schema_result = self
             .inner
             .default_api()
-            .get_form_schema(form_id)
-            .await
-            .map_err(|e| anyhow::anyhow!("get_form_schema: {e:?}"))?;
-
+            .get_form_schema(form_id);
         let mut by_id: HashMap<String, String> = HashMap::new();
         let mut by_code: HashMap<String, String> = HashMap::new();
         let mut by_label: HashMap<String, String> = HashMap::new();
-        for field in schema.elements {
-            by_id.insert(field.id.clone(), field.id.clone());
-            if let Some(code) = field.code {
-                by_code.insert(code, field.id.clone());
+        match schema_result.await {
+            Ok(schema) => {
+                for field in schema.elements {
+                    by_id.insert(field.id.clone(), field.id.clone());
+                    if let Some(code) = field.code {
+                        by_code.insert(code, field.id.clone());
+                    }
+                    by_label.insert(field.label, field.id);
+                }
             }
-            by_label.insert(field.label, field.id);
+            Err(err) => {
+                tracing::warn!(
+                    form_id = form_id,
+                    error = ?err,
+                    "get_form_schema typed decode failed, falling back to raw schema parsing"
+                );
+                self.populate_form_field_maps_from_raw_schema(
+                    form_id,
+                    &mut by_id,
+                    &mut by_code,
+                    &mut by_label,
+                )
+                .await?;
+            }
         }
 
         let mut out = Vec::with_capacity(changes.len());
@@ -342,6 +375,53 @@ impl ReqwestTransport {
         }
 
         Ok(out)
+    }
+
+    async fn populate_form_field_maps_from_raw_schema(
+        &self,
+        form_id: &str,
+        by_id: &mut HashMap<String, String>,
+        by_code: &mut HashMap<String, String>,
+        by_label: &mut HashMap<String, String>,
+    ) -> Result<()> {
+        let url = format!("{}/forms/{form_id}/schema", self.configuration.base_path);
+        let mut request = self.configuration.client.get(url);
+        if let Some(user_agent) = &self.configuration.user_agent {
+            request = request.header("user-agent", user_agent.as_str());
+        }
+        if let Some(token) = &self.configuration.bearer_access_token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        let schema = request
+            .send()
+            .await
+            .context("get_form_schema fallback request failed")?
+            .error_for_status()
+            .context("get_form_schema fallback returned non-success status")?
+            .json::<serde_json::Value>()
+            .await
+            .context("get_form_schema fallback returned invalid response body")?;
+
+        let elements = schema
+            .get("elements")
+            .and_then(serde_json::Value::as_array)
+            .context("get_form_schema fallback response missing elements array")?;
+
+        for element in elements {
+            let Some(id) = element.get("id").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let id = id.to_string();
+            by_id.insert(id.clone(), id.clone());
+            if let Some(code) = element.get("code").and_then(serde_json::Value::as_str) {
+                by_code.insert(code.to_string(), id.clone());
+            }
+            if let Some(label) = element.get("label").and_then(serde_json::Value::as_str) {
+                by_label.insert(label.to_string(), id);
+            }
+        }
+
+        Ok(())
     }
 }
 

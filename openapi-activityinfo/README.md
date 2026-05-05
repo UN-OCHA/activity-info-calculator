@@ -94,7 +94,6 @@ Class | Method | HTTP request | Description
  - [QuerySort](docs/QuerySort.md)
  - [QuerySource](docs/QuerySource.md)
  - [RangeInner](docs/RangeInner.md)
- - [RecordRef](docs/RecordRef.md)
  - [RecordUpdateChange](docs/RecordUpdateChange.md)
  - [RecordUpdateRequest](docs/RecordUpdateRequest.md)
  - [SecurityCategory](docs/SecurityCategory.md)

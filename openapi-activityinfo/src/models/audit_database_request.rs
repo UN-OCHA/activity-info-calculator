@@ -21,14 +21,14 @@ pub struct AuditDatabaseRequest {
     pub type_filter: Option<Vec<TypeFilter>>,
     /// The start time of the request, in milliseconds since the unix epoch. The results will include the first 100 - 150 events that occurred before this time.
     #[serde(rename = "startTime")]
-    pub start_time: i32,
+    pub start_time: i64,
     /// The end time of the request, in milliseconds since the unix epoch. The results will include the events that occurred after the end time and before the start time.
     #[serde(rename = "endTime", skip_serializing_if = "Option::is_none")]
-    pub end_time: Option<i32>,
+    pub end_time: Option<i64>,
 }
 
 impl AuditDatabaseRequest {
-    pub fn new(start_time: i32) -> AuditDatabaseRequest {
+    pub fn new(start_time: i64) -> AuditDatabaseRequest {
         AuditDatabaseRequest {
             resource_filter: None,
             type_filter: None,

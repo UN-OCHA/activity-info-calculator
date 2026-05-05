@@ -18,13 +18,13 @@ pub struct DatabaseAuditEvents {
     pub id: String,
     /// The time of this event, in seconds since 1970-01-01.
     #[serde(rename = "time")]
-    pub time: i32,
+    pub time: i64,
     /// The user who initiated this event.
     #[serde(rename = "user", skip_serializing_if = "Option::is_none")]
     pub user: Option<Box<models::UserRef>>,
     /// The record ref, if this event concerns a record.
     #[serde(rename = "recordRef", skip_serializing_if = "Option::is_none")]
-    pub record_ref: Option<Box<models::RecordRef>>,
+    pub record_ref: Option<String>,
     /// The form id, if this event concerns a form.
     #[serde(rename = "formId", skip_serializing_if = "Option::is_none")]
     pub form_id: Option<String>,
@@ -39,7 +39,7 @@ pub struct DatabaseAuditEvents {
     pub description: String,
     /// The type of event. Values: DATABASE_TREE, USER, RECORD, FORM, AUTOMATION
     #[serde(rename = "type")]
-    pub r#type: Vec<Type>,
+    pub r#type: Type,
     /// One or more type(s) of the resource(s) affected
     #[serde(rename = "resourceTypes")]
     pub resource_types: Vec<ResourceTypes>,
@@ -70,7 +70,7 @@ pub struct DatabaseAuditEvents {
 }
 
 impl DatabaseAuditEvents {
-    pub fn new(id: String, time: i32, description: String, r#type: Vec<Type>, resource_types: Vec<ResourceTypes>, resource_id: String, added: bool, updated: bool, deleted: bool, recovered: bool, reverted: bool) -> DatabaseAuditEvents {
+    pub fn new(id: String, time: i64, description: String, r#type: Type, resource_types: Vec<ResourceTypes>, resource_id: String, added: bool, updated: bool, deleted: bool, recovered: bool, reverted: bool) -> DatabaseAuditEvents {
         DatabaseAuditEvents {
             id,
             time,
