@@ -1,13 +1,26 @@
 use std::fmt::{Display, Formatter};
 
+/// Error type for `aic_scheduler`.
+///
+/// The scheduler is a small orchestration binary; errors are designed to be:
+/// - easy to log as strings
+/// - easy to bubble up across async boundaries
+/// - easy for a non-Rust reader to interpret from logs
 #[derive(Debug, Clone, PartialEq)]
 pub enum AICSchedulerError {
+    /// Config path did not exist or was not readable.
     ConfigNotFound { path: String },
+    /// Config file was found but could not be parsed as YAML.
     ConfigInvalid(String),
+    /// SQLite DB file could not be opened.
     DBPathInvalid { path: String, error: String },
+    /// Creating tables / indexes failed.
     DBMigrationFailed(String),
+    /// Any SQLite query/statement failed.
     DBQueryFailed(String),
+    /// Any ActivityInfo API call failed.
     ActivityInfoQueryFailed(String),
+    /// Spawning or interacting with the child `aic` process failed.
     ProcessExecutionFailed(String),
 }
 

@@ -1,3 +1,22 @@
+//! `aic_scheduler` decides when to run the `aic` calculator for a set of ActivityInfo databases.
+//!
+//! ## High-level behavior
+//! For each configured database id, the scheduler:
+//! - Checks whether there are pending batch jobs (previous `aic` runs that enqueued long-running
+//!   jobs). If any are still running, the DB is skipped.
+//! - Otherwise checks the ActivityInfo database audit log to decide whether the DB has changed
+//!   since the most recent completed dispatch. If not, the DB is skipped.
+//! - If it should run, it spawns `aic` as a child process and ingests job ids from `aic`'s stdout
+//!   (JSON lines), persisting them in SQLite.
+//! - It records a single execution row per run and updates its status to a terminal value.
+//!
+//! ## Persistence model (SQLite)
+//! - `batch_calls`: job handles (job ids) that must complete before the next dispatch.
+//! - `executions`: one row per dispatch attempt, with a status constrained by a `CHECK` constraint.
+//!
+//! The scheduler is intentionally conservative: it prefers skipping to avoid duplicate dispatches
+//! while jobs are still running.
+
 use crate::config::load_config;
 use crate::error::AICSchedulerError;
 use aic_core::{ActivityInfoTransport, ReqwestTransport};
@@ -22,28 +41,34 @@ use tracing_subscriber::util::SubscriberInitExt;
 mod config;
 mod error;
 
+/// Default email address to ignore in audit evaluation.
+///
+/// This is typically the "calculator user" that writes back computed fields; those writes should
+/// not trigger re-scheduling.
 const DEFAULT_IGNORE_AUDIT_USER_EMAIL: &str = "dbowner@hpc.tools";
 
+/// CLI arguments for `aic_scheduler`.
 #[derive(Parser, Debug)]
 #[command(version, about)]
 struct Args {
-    /// Path of the configuration file
+    /// Path of the YAML configuration file.
     #[arg(short, long, default_value = "./config.yaml")]
     config_path: String,
 
-    /// Path of the sqlite db file
+    /// Path to the scheduler SQLite database file.
     #[arg(short, long, default_value = "./aic.db")]
     db_path: String,
 
-    /// Path to the aic executable
+    /// Path to the `aic` executable to spawn.
     #[arg(long, default_value = "aic")]
     aic_bin: String,
 
-    /// Log output format
+    /// Log output format for the scheduler itself.
     #[arg(long, value_enum, default_value_t = LogFormat::Json)]
     log_format: LogFormat,
 }
 
+/// Log encoding used by both the scheduler and the spawned `aic` process.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
 enum LogFormat {
     Json,
@@ -59,12 +84,16 @@ impl LogFormat {
     }
 }
 
+/// One JSON line written by `aic` to stdout when it enqueues a batch job.
+///
+/// The scheduler treats stdout as an IPC channel for job handles. Stderr is reserved for logs.
 #[derive(Debug, serde::Deserialize)]
 struct EnqueuedJobOutput {
     db_id: String,
     job_id: String,
 }
 
+/// Creates a unique identifier for this scheduler run (used for log correlation).
 fn build_run_id() -> String {
     let epoch_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -73,6 +102,10 @@ fn build_run_id() -> String {
     format!("aic-scheduler-{}-{}", std::process::id(), epoch_ms)
 }
 
+/// Scheduler entrypoint.
+///
+/// Initializes tracing, loads config, opens SQLite, builds an ActivityInfo transport, then
+/// evaluates and potentially dispatches `aic` for each configured database id.
 #[tokio::main]
 async fn main() -> Result<(), Box<AICSchedulerError>> {
     // Load variables from .env into std::env
@@ -175,6 +208,7 @@ async fn main() -> Result<(), Box<AICSchedulerError>> {
     Ok(())
 }
 
+/// Result of evaluating and (optionally) scheduling a database.
 #[derive(Debug)]
 enum AICSchedulingResult {
     SchedulingSkipped(String),
@@ -182,6 +216,13 @@ enum AICSchedulingResult {
     SchedulingFailed(AICSchedulerError),
 }
 
+/// Decides whether to dispatch `aic` for a single ActivityInfo database id.
+///
+/// This function is intentionally conservative:
+/// - If there are pending batch jobs, it skips.
+/// - If there are no recent non-calculator audit events, it skips.
+/// - Otherwise it inserts an `executions` row, spawns `aic`, ingests any job ids, and updates the
+///   execution status.
 async fn maybe_schedule(
     db_id: &str,
     connection: Arc<Connection>,
@@ -245,6 +286,13 @@ async fn maybe_schedule(
     }
 }
 
+/// Spawns `aic` for `db_id`, ingests any enqueued job ids from stdout, and persists them.
+///
+/// `aic` is expected to:
+/// - write logs to stderr
+/// - write JSON-lines to stdout with `{ db_id, job_id }` for each enqueued job
+///
+/// Returns the number of ingested job ids.
 async fn dispatch_aic_and_record_handles(
     db_id: &str,
     connection: Arc<Connection>,
@@ -322,6 +370,9 @@ async fn dispatch_aic_and_record_handles(
     }
 }
 
+/// Inserts a new execution row with status `running`.
+///
+/// The returned `execution_id` is later updated in-place to a terminal status.
 fn insert_running_execution(
     db_id: &str,
     connection: Arc<Connection>,
@@ -338,6 +389,9 @@ fn insert_running_execution(
     Ok(connection.last_insert_rowid())
 }
 
+/// Updates an execution row to its final status.
+///
+/// Allowed statuses are enforced by the SQLite schema (`CHECK` constraint).
 fn update_execution_status(
     execution_id: i64,
     status: &str,
@@ -356,6 +410,10 @@ fn update_execution_status(
     Ok(())
 }
 
+/// Returns `true` when this DB has job handles that are not yet terminal.
+///
+/// The scheduler checks all rows in `batch_calls` for this DB and queries ActivityInfo `/jobs/{id}`.
+/// When a job reaches a terminal state, its handle row is deleted.
 async fn db_has_pending_batch_calls(
     db_id: &str,
     connection: Arc<Connection>,
@@ -421,6 +479,12 @@ async fn db_has_pending_batch_calls(
     Ok(has_pending)
 }
 
+/// Returns `true` when this DB should be considered "changed" since the last dispatch.
+///
+/// The scheduler queries ActivityInfo database audit logs and ignores events authored by the
+/// configured calculator user email (to avoid self-triggering loops).
+///
+/// If the DB has never been dispatched before (no execution row), we treat it as changed.
 async fn db_has_recent_record_updates(
     db_id: &str,
     connection: Arc<Connection>,
@@ -503,6 +567,10 @@ async fn db_has_recent_record_updates(
     })
 }
 
+/// Creates the SQLite tables and indexes used by the scheduler.
+///
+/// This migration is intentionally "fresh-table only": it uses `CREATE TABLE IF NOT EXISTS` and
+/// does not attempt to backfill or transform existing data beyond ensuring the schema exists.
 async fn run_migrations(db: Arc<Connection>) -> Result<(), AICSchedulerError> {
     db.execute_batch(
         r#"
