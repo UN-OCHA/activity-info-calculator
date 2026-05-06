@@ -22,6 +22,12 @@ pub enum AICSchedulerError {
     ActivityInfoQueryFailed(String),
     /// Spawning or interacting with the child `aic` process failed.
     ProcessExecutionFailed(String),
+    /// One or more required environment variables are missing.
+    MissingEnvironmentVariables(Vec<String>),
+    /// Writing generated systemd files failed.
+    SystemdWriteFailed(String),
+    /// A system command (for example, `systemctl`) failed.
+    SystemCommandFailed(String),
 }
 
 impl Display for AICSchedulerError {
@@ -38,6 +44,13 @@ impl Display for AICSchedulerError {
             Self::DBQueryFailed(msg) => write!(f, "sqlite query failed: {}", msg),
             Self::ActivityInfoQueryFailed(msg) => write!(f, "activity info query failed: {}", msg),
             Self::ProcessExecutionFailed(msg) => write!(f, "process execution failed: {}", msg),
+            Self::MissingEnvironmentVariables(vars) => write!(
+                f,
+                "missing required environment variable(s): {}",
+                vars.join(", ")
+            ),
+            Self::SystemdWriteFailed(msg) => write!(f, "systemd file write failed: {}", msg),
+            Self::SystemCommandFailed(msg) => write!(f, "system command failed: {}", msg),
         }
     }
 }

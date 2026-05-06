@@ -18,6 +18,7 @@
 //! while jobs are still running.
 
 use crate::config::load_config;
+use crate::configure::{configure_systemd, ConfigureArgs};
 use crate::error::AICSchedulerError;
 use aic_core::{ActivityInfoTransport, ReqwestTransport};
 use clap::{Parser, ValueEnum};
@@ -33,12 +34,13 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
+use tokio::process::Command as TokioCommand;
 use tracing::{error, info, info_span, warn};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 mod config;
+mod configure;
 mod error;
 
 /// Default email address to ignore in audit evaluation.
@@ -50,33 +52,51 @@ const DEFAULT_IGNORE_AUDIT_USER_EMAIL: &str = "dbowner@hpc.tools";
 /// CLI arguments for `aic_scheduler`.
 #[derive(Parser, Debug)]
 #[command(version, about)]
-struct Args {
+struct Cli {
+    /// Optional subcommand; when omitted, scheduler runs once.
+    #[command(subcommand)]
+    command: Option<Command>,
+
+    #[command(flatten)]
+    run: RunArgs,
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum Command {
+    /// Configure or update a systemd user timer for this scheduler.
+    Configure(ConfigureArgs),
+}
+
+/// Runtime arguments for a single scheduler execution.
+#[derive(clap::Args, Debug, Clone)]
+pub(crate) struct RunArgs {
     /// Path of the YAML configuration file.
     #[arg(short, long, default_value = "./config.yaml")]
-    config_path: String,
+    pub(crate) config_path: String,
 
     /// Path to the scheduler SQLite database file.
     #[arg(short, long, default_value = "./aic.db")]
-    db_path: String,
+    pub(crate) db_path: String,
 
     /// Path to the `aic` executable to spawn.
     #[arg(long, default_value = "aic")]
-    aic_bin: String,
+    pub(crate) aic_bin: String,
 
     /// Log output format for the scheduler itself.
     #[arg(long, value_enum, default_value_t = LogFormat::Json)]
-    log_format: LogFormat,
+    pub(crate) log_format: LogFormat,
 }
 
+/// Arguments for generating and enabling systemd units.
 /// Log encoding used by both the scheduler and the spawned `aic` process.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
-enum LogFormat {
+pub(crate) enum LogFormat {
     Json,
     Pretty,
 }
 
 impl LogFormat {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             LogFormat::Json => "json",
             LogFormat::Pretty => "pretty",
@@ -115,7 +135,11 @@ async fn main() -> Result<(), Box<AICSchedulerError>> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     // Parse arguments from the command line input
-    let args = Args::parse();
+    let cli = Cli::parse();
+    if let Some(Command::Configure(args)) = cli.command {
+        return configure_systemd(args).map_err(Box::new);
+    }
+    let args = cli.run;
     let fmt_layer = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
     match args.log_format {
         LogFormat::Json => tracing_subscriber::registry()
@@ -299,7 +323,7 @@ async fn dispatch_aic_and_record_handles(
     aic_bin: &str,
     log_format: LogFormat,
 ) -> Result<usize, AICSchedulerError> {
-    let mut child = Command::new(aic_bin)
+    let mut child = TokioCommand::new(aic_bin)
         .arg(db_id)
         .arg("--log-format")
         .arg(log_format.as_str())
