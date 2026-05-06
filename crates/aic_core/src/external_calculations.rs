@@ -58,6 +58,8 @@ struct CalculationFormulaRecord {
     field_code: String,
     #[serde(rename = "DFORM.SYSNAME")]
     form_label: String,
+    #[serde(rename = "DESC")]
+    description: String,
 }
 
 struct FormulaExecutionContext<'a> {
@@ -131,8 +133,8 @@ impl ExternalCalculationRunner {
         let external_records = self.get_sorted_external_records(&records, init_calcorder);
 
         tracing::info!(
-            "will process {} external calculations",
-            external_records.len()
+            event = "aic.calculations.plan",
+            external_count = external_records.len()
         );
 
         let mut enqueued_job_ids = Vec::new();
@@ -318,73 +320,114 @@ impl ExternalCalculationRunner {
         let mut enqueued_job_ids = Vec::new();
         for repeat_idx in 0..max_repeat {
             let repeat_start = Instant::now();
-            let mut repeat_target_required_columns = plans
+            let active_plans = plans
                 .iter()
                 .filter(|plan| repeat_idx < plan.formula_record.repeat)
-                .flat_map(|plan| plan.target_required_columns.iter().cloned())
-                .collect::<AHashSet<_>>();
-            // Self-aggregate/lookup formulas (foreign form == current target form) evaluate against the
-            // same fetched row set; include only columns required by formulas active in this repeat.
-            for plan in plans
-                .iter()
-                .filter(|plan| repeat_idx < plan.formula_record.repeat)
-            {
-                if let Some(self_foreign_columns) =
-                    plan.foreign_required_columns.get(form.id.as_str())
-                {
-                    repeat_target_required_columns.extend(self_foreign_columns.iter().cloned());
-                }
-            }
-            let fetch_start = Instant::now();
-            let records = self
-                .fetch_form_records(
-                    form.id.as_str(),
-                    &repeat_target_required_columns,
-                    &mut fetch_counters,
-                )
-                .await
-                .context("failed to fetch target form records for evaluation pass")?;
-            let fetch_us = fetch_start.elapsed().as_micros();
+                .collect::<Vec<_>>();
             let lookup_memo = RwLock::new(AHashMap::<LookupKey, Value>::new());
             let aggregate_memo = RwLock::new(AHashMap::<AggregateKey, Value>::new());
             let aggregate_prefilter_index_memo =
                 RwLock::new(AHashMap::<PrefilterKey, AHashMap<String, Vec<usize>>>::new());
             let aggregate_prefilter_conditions_memo =
                 RwLock::new(AHashMap::<usize, crate::formulas::PrefilterPlan>::new());
+            let mut fetch_us = 0_u128;
             let mut eval_us = 0_u128;
             let mut update_us = 0_u128;
             let mut formulas_run = 0_usize;
             let mut repeat_updates_count = 0_usize;
-            for plan in &plans {
-                if repeat_idx >= plan.formula_record.repeat {
-                    continue;
+
+            // Enforce calcorder barriers: run each calcorder group only after the previous group completes.
+            //
+            // NOTE: We refetch the target records per group so later calcorders see updates made by
+            // earlier calcorders within the same repeat pass.
+            for (calcorder, group) in &active_plans
+                .iter()
+                .copied()
+                .chunk_by(|plan| plan.formula_record.order.unwrap_or(0))
+            {
+                let group_plans = group.collect_vec();
+                let mut group_required_columns = group_plans
+                    .iter()
+                    .flat_map(|plan| plan.target_required_columns.iter().cloned())
+                    .collect::<AHashSet<_>>();
+                for plan in &group_plans {
+                    if let Some(self_foreign_columns) =
+                        plan.foreign_required_columns.get(form.id.as_str())
+                    {
+                        group_required_columns.extend(self_foreign_columns.iter().cloned());
+                    }
                 }
-                formulas_run += 1;
-                let exec_ctx = FormulaExecutionContext {
-                    form_label,
-                    form_id: form.id.as_str(),
-                    formula_record: plan.formula_record,
-                    repeat_idx,
-                };
-                let eval_start = Instant::now();
-                let updates = self.build_updates(
-                    &exec_ctx,
-                    &records,
-                    plan.filter.as_ref(),
-                    plan.formula.as_ref(),
-                    &foreign_cache,
-                    &plan.form_ref_to_id,
-                    &lookup_memo,
-                    &aggregate_memo,
-                    &aggregate_prefilter_index_memo,
-                    &aggregate_prefilter_conditions_memo,
-                )?;
-                repeat_updates_count += updates.len();
-                eval_us += eval_start.elapsed().as_micros();
-                let update_start = Instant::now();
-                let mut jobs = self.apply_updates(&exec_ctx, updates).await?;
-                enqueued_job_ids.append(&mut jobs);
-                update_us += update_start.elapsed().as_micros();
+
+                let fetch_start = Instant::now();
+                let records = self
+                    .fetch_form_records(
+                        form.id.as_str(),
+                        &group_required_columns,
+                        &mut fetch_counters,
+                    )
+                    .await
+                    .context("failed to fetch target form records for calcorder group")?;
+                fetch_us += fetch_start.elapsed().as_micros();
+
+                formulas_run += group_plans.len();
+
+                let results = try_join_all(group_plans.into_iter().map(|plan| async {
+                    let exec_ctx = FormulaExecutionContext {
+                        form_label,
+                        form_id: form.id.as_str(),
+                        formula_record: plan.formula_record,
+                        repeat_idx,
+                    };
+                    tracing::info!(
+                        event = "aic.calc.start",
+                        form_label = %exec_ctx.formula_record.form_label,
+                        calc_description = %exec_ctx.formula_record.description,
+                        field_code = %exec_ctx.formula_record.field_code,
+                        calcorder = exec_ctx.formula_record.order.unwrap_or(0),
+                        repeat_idx = exec_ctx.repeat_idx + 1,
+                        repeat_max = exec_ctx.formula_record.repeat
+                    );
+                    let eval_start = Instant::now();
+                    let updates = self.build_updates(
+                        &exec_ctx,
+                        &records,
+                        plan.filter.as_ref(),
+                        plan.formula.as_ref(),
+                        &foreign_cache,
+                        &plan.form_ref_to_id,
+                        &lookup_memo,
+                        &aggregate_memo,
+                        &aggregate_prefilter_index_memo,
+                        &aggregate_prefilter_conditions_memo,
+                    )?;
+                    let eval_us = eval_start.elapsed().as_micros();
+                    let updates_count = updates.len();
+                    let update_start = Instant::now();
+                    let jobs = self.apply_updates(&exec_ctx, updates).await?;
+                    let update_us = update_start.elapsed().as_micros();
+                    tracing::info!(
+                        event = "aic.calc.finish",
+                        form_label = %exec_ctx.formula_record.form_label,
+                        calc_description = %exec_ctx.formula_record.description,
+                        field_code = %exec_ctx.formula_record.field_code,
+                        calcorder = exec_ctx.formula_record.order.unwrap_or(0),
+                        repeat_idx = exec_ctx.repeat_idx + 1,
+                        repeat_max = exec_ctx.formula_record.repeat,
+                        updated_records = updates_count,
+                        eval_us,
+                        update_us
+                    );
+                    Ok::<_, anyhow::Error>((updates_count, jobs, eval_us, update_us))
+                }))
+                .await
+                .with_context(|| format!("calcorder group {calcorder} failed"))?;
+
+                for (updates_count, mut jobs, plan_eval_us, plan_update_us) in results {
+                    repeat_updates_count += updates_count;
+                    eval_us += plan_eval_us;
+                    update_us += plan_update_us;
+                    enqueued_job_ids.append(&mut jobs);
+                }
             }
             let lookup_memo_entries = lookup_memo.read().len();
             let aggregate_memo_entries = aggregate_memo.read().len();
@@ -392,11 +435,10 @@ impl ExternalCalculationRunner {
             let aggregate_prefilter_conditions_entries =
                 aggregate_prefilter_conditions_memo.read().len();
             tracing::debug!(
-                "repeat {}/{} for {}: records={}, formulas={}, updates={}, fetch_us={}, eval_us={}, update_us={}, total_us={}, lookup_memo_entries={}, aggregate_memo_entries={}, aggregate_prefilter_index_entries={}, aggregate_prefilter_conditions_entries={}, query_rows_calls={}, fallback_get_form_calls={}",
+                "repeat {}/{} for {}: formulas={}, updates={}, fetch_us={}, eval_us={}, update_us={}, total_us={}, lookup_memo_entries={}, aggregate_memo_entries={}, aggregate_prefilter_index_entries={}, aggregate_prefilter_conditions_entries={}, query_rows_calls={}, fallback_get_form_calls={}",
                 repeat_idx + 1,
                 max_repeat,
                 form_label,
-                records.len(),
                 formulas_run,
                 repeat_updates_count,
                 fetch_us,

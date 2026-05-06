@@ -42,10 +42,6 @@ struct Args {
     /// Log output format
     #[arg(long, value_enum, default_value_t = LogFormat::Json)]
     log_format: LogFormat,
-
-    /// Log output format for spawned aic process
-    #[arg(long, value_enum, default_value_t = LogFormat::Json)]
-    aic_log_format: LogFormat,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
@@ -106,7 +102,7 @@ async fn main() -> Result<(), Box<AICSchedulerError>> {
         config_path = %args.config_path,
         db_path = %args.db_path,
         aic_bin = %args.aic_bin,
-        aic_log_format = args.aic_log_format.as_str()
+        log_format = args.log_format.as_str()
     );
 
     // Load and parse the scheduler configuration
@@ -158,7 +154,7 @@ async fn main() -> Result<(), Box<AICSchedulerError>> {
             connection.clone(),
             transport.clone(),
             args.aic_bin.as_str(),
-            args.aic_log_format,
+            args.log_format,
             ignore_audit_user_email,
         )
         .await;
@@ -191,7 +187,7 @@ async fn maybe_schedule(
     connection: Arc<Connection>,
     transport: Arc<dyn ActivityInfoTransport>,
     aic_bin: &str,
-    aic_log_format: LogFormat,
+    log_format: LogFormat,
     ignore_audit_user_email: &str,
 ) -> AICSchedulingResult {
     info!(event = "scheduler.db.evaluate.start", ignore_audit_user_email = %ignore_audit_user_email);
@@ -229,7 +225,7 @@ async fn maybe_schedule(
     };
     info!(event = "scheduler.db.dispatch.start", execution_id);
     let dispatch_result =
-        dispatch_aic_and_record_handles(db_id, connection.clone(), aic_bin, aic_log_format).await;
+        dispatch_aic_and_record_handles(db_id, connection.clone(), aic_bin, log_format).await;
     let final_status = match &dispatch_result {
         Ok(job_count) if *job_count > 0 => "dispatched_with_jobs",
         Ok(_) => "dispatched_no_jobs",
@@ -253,12 +249,12 @@ async fn dispatch_aic_and_record_handles(
     db_id: &str,
     connection: Arc<Connection>,
     aic_bin: &str,
-    aic_log_format: LogFormat,
+    log_format: LogFormat,
 ) -> Result<usize, AICSchedulerError> {
     let mut child = Command::new(aic_bin)
         .arg(db_id)
         .arg("--log-format")
-        .arg(aic_log_format.as_str())
+        .arg(log_format.as_str())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
