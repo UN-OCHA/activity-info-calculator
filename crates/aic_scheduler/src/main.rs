@@ -49,6 +49,7 @@ mod error;
 /// This is typically the "calculator user" that writes back computed fields; those writes should
 /// not trigger re-scheduling.
 const DEFAULT_IGNORE_AUDIT_USER_EMAIL: &str = "dbowner@hpc.tools";
+const DEFAULT_MAX_REPEAT: usize = 1;
 
 /// CLI arguments for `aic_scheduler`.
 #[derive(Parser, Debug)]
@@ -208,16 +209,19 @@ async fn main() -> Result<(), Box<AICSchedulerError>> {
         .filter(|v| !v.is_empty())
         .unwrap_or(DEFAULT_IGNORE_AUDIT_USER_EMAIL);
 
-    for db_id in configuration.database_ids {
-        let db_span = info_span!("database", db_id = %db_id);
+    let global_max_repeat = configuration.max_repeat.unwrap_or(DEFAULT_MAX_REPEAT);
+    for db in configuration.scheduled_databases() {
+        let db_span = info_span!("database", db_id = %db.id);
         let _db_guard = db_span.enter();
+        let effective_max_repeat = db.max_repeat.unwrap_or(global_max_repeat);
         let result = maybe_schedule(
-            &*db_id,
+            db.id.as_str(),
             connection.clone(),
             transport.clone(),
             args.aic_bin.as_str(),
             args.log_format,
             ignore_audit_user_email,
+            effective_max_repeat,
         )
         .await;
         match result {
@@ -245,6 +249,12 @@ enum AICSchedulingResult {
     SchedulingFailed(AICSchedulerError),
 }
 
+#[derive(Debug, Clone, Copy)]
+struct AuditEventStats {
+    total: usize,
+    effective: usize,
+}
+
 /// Decides whether to dispatch `aic` for a single ActivityInfo database id.
 ///
 /// This function is intentionally conservative:
@@ -259,8 +269,13 @@ async fn maybe_schedule(
     aic_bin: &str,
     log_format: LogFormat,
     ignore_audit_user_email: &str,
+    max_repeat: usize,
 ) -> AICSchedulingResult {
-    info!(event = "scheduler.db.evaluate.start", ignore_audit_user_email = %ignore_audit_user_email);
+    info!(
+        event = "scheduler.db.evaluate.start",
+        ignore_audit_user_email = %ignore_audit_user_email,
+        max_repeat
+    );
     match db_has_pending_batch_calls(db_id, connection.clone(), transport.clone()).await {
         Ok(has_pending_calls) => {
             if has_pending_calls {
@@ -271,7 +286,7 @@ async fn maybe_schedule(
         }
         Err(err) => return AICSchedulingResult::SchedulingFailed(err),
     }
-    match db_has_recent_record_updates(
+    let audit_stats = match db_audit_event_stats(
         db_id,
         connection.clone(),
         transport,
@@ -279,14 +294,49 @@ async fn maybe_schedule(
     )
     .await
     {
-        Ok(has_recent_record_updates) => {
-            if !has_recent_record_updates {
-                return AICSchedulingResult::SchedulingSkipped(
-                    "DB has no recent record updates".to_string(),
-                );
-            }
-        }
+        Ok(stats) => stats,
         Err(err) => return AICSchedulingResult::SchedulingFailed(err),
+    };
+
+    let should_run = if audit_stats.effective > 0 {
+        if let Err(err) = set_repeat_calc_counter(db_id, 1, connection.clone()) {
+            return AICSchedulingResult::SchedulingFailed(err);
+        }
+        info!(
+            event = "scheduler.repeat_calc.reset",
+            repeat_calc = 1,
+            reason = "effective_user_changes"
+        );
+        true
+    } else if audit_stats.total > 0 {
+        let current_repeat = match get_repeat_calc_counter(db_id, connection.clone()) {
+            Ok(value) => value,
+            Err(err) => return AICSchedulingResult::SchedulingFailed(err),
+        };
+        if current_repeat < max_repeat {
+            let next_repeat = current_repeat + 1;
+            if let Err(err) = set_repeat_calc_counter(db_id, next_repeat, connection.clone()) {
+                return AICSchedulingResult::SchedulingFailed(err);
+            }
+            info!(
+                event = "scheduler.repeat_calc.increment",
+                repeat_calc = next_repeat,
+                max_repeat,
+                reason = "dbowner_only_changes"
+            );
+            true
+        } else {
+            return AICSchedulingResult::SchedulingSkipped(format!(
+                "DB has only dbowner changes and repeat_calc={} reached max_repeat={}",
+                current_repeat, max_repeat
+            ));
+        }
+    } else {
+        return AICSchedulingResult::SchedulingSkipped("DB has no recent audit events".to_string());
+    };
+
+    if !should_run {
+        return AICSchedulingResult::SchedulingSkipped("DB not selected for run".to_string());
     }
 
     let execution_id = match insert_running_execution(db_id, connection.clone()) {
@@ -441,6 +491,49 @@ fn update_execution_status(
     Ok(())
 }
 
+/// Returns the current repeat propagation counter for `db_id`.
+///
+/// Missing rows are treated as `0`.
+fn get_repeat_calc_counter(
+    db_id: &str,
+    connection: Arc<Connection>,
+) -> Result<usize, AICSchedulerError> {
+    let value: Option<i64> = connection
+        .query_row(
+            r#"
+            SELECT repeat_calc
+            FROM repeat_calc_state
+            WHERE db_id = ?1
+            "#,
+            [db_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(AICSchedulerError::DBQueryFailed)?;
+    Ok(value.unwrap_or(0).max(0) as usize)
+}
+
+/// Sets the repeat propagation counter for `db_id`.
+fn set_repeat_calc_counter(
+    db_id: &str,
+    repeat_calc: usize,
+    connection: Arc<Connection>,
+) -> Result<(), AICSchedulerError> {
+    connection
+        .execute(
+            r#"
+            INSERT INTO repeat_calc_state (db_id, repeat_calc)
+            VALUES (?1, ?2)
+            ON CONFLICT(db_id) DO UPDATE
+            SET repeat_calc = excluded.repeat_calc,
+                updated_at = CURRENT_TIMESTAMP
+            "#,
+            rusqlite::params![db_id, repeat_calc as i64],
+        )
+        .map_err(AICSchedulerError::DBQueryFailed)?;
+    Ok(())
+}
+
 /// Returns `true` when this DB has job handles that are not yet terminal.
 ///
 /// The scheduler checks all rows in `batch_calls` for this DB and queries ActivityInfo `/jobs/{id}`.
@@ -510,18 +603,19 @@ async fn db_has_pending_batch_calls(
     Ok(has_pending)
 }
 
-/// Returns `true` when this DB should be considered "changed" since the last dispatch.
+/// Returns audit event counts for this DB since the latest completed execution.
 ///
 /// The scheduler queries ActivityInfo database audit logs and ignores events authored by the
 /// configured calculator user email (to avoid self-triggering loops).
 ///
-/// If the DB has never been dispatched before (no execution row), we treat it as changed.
-async fn db_has_recent_record_updates(
+/// If the DB has never been dispatched before (no execution row), this function evaluates from
+/// "now", which typically yields zero events.
+async fn db_audit_event_stats(
     db_id: &str,
     connection: Arc<Connection>,
     transport: Arc<dyn ActivityInfoTransport>,
     ignore_audit_user_email: &str,
-) -> Result<bool, AICSchedulerError> {
+) -> Result<AuditEventStats, AICSchedulerError> {
     // Find the most recent completed execution timestamp for this DB
     let mut stmt = connection
         .prepare(
@@ -541,14 +635,6 @@ async fn db_has_recent_record_updates(
         .optional()
         .map_err(|err| AICSchedulerError::DBQueryFailed(err))?;
 
-    if latest_completed_execution.is_none() {
-        info!(
-            event = "scheduler.audit.no_previous_execution",
-            "no previous executions found for this database; treating as having recent updates"
-        );
-        return Ok(true);
-    }
-
     // Set upper bound to current time
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -556,7 +642,7 @@ async fn db_has_recent_record_updates(
         .as_millis() as i64;
     let end_time_ms = latest_completed_execution
         .map(|ts_secs| ts_secs.saturating_mul(1_000))
-        .expect("latest_completed_execution is known to be Some at this point");
+        .unwrap_or(now_ms);
 
     let audit_logs = transport
         .audit_database(
@@ -570,10 +656,10 @@ async fn db_has_recent_record_updates(
         )
         .await
         .map_err(|err| AICSchedulerError::ActivityInfoQueryFailed(Box::from(err)))?;
-    Ok(match audit_logs.events {
+    let (total_events, effective_events) = match audit_logs.events {
         Some(events) => {
-            let total_events = events.len();
-            let effective_events = events
+            let total = events.len();
+            let effective = events
                 .iter()
                 .filter(|event| {
                     event
@@ -582,19 +668,18 @@ async fn db_has_recent_record_updates(
                         .is_none_or(|user| user.email.as_str() != ignore_audit_user_email)
                 })
                 .count();
-            info!(
-                event = "scheduler.audit.events.evaluated",
-                audit_events_total = total_events,
-                audit_events_effective = effective_events
-            );
-            events.iter().any(|event| {
-                event
-                    .user
-                    .as_ref()
-                    .is_none_or(|user| user.email.as_str() != ignore_audit_user_email)
-            })
+            (total, effective)
         }
-        None => false,
+        None => (0, 0),
+    };
+    info!(
+        event = "scheduler.audit.events.evaluated",
+        audit_events_total = total_events,
+        audit_events_effective = effective_events
+    );
+    Ok(AuditEventStats {
+        total: total_events,
+        effective: effective_events,
     })
 }
 
@@ -626,6 +711,12 @@ async fn run_migrations(db: Arc<Connection>) -> Result<(), AICSchedulerError> {
             created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
 
+        CREATE TABLE IF NOT EXISTS repeat_calc_state (
+            db_id TEXT PRIMARY KEY,
+            repeat_calc INTEGER NOT NULL DEFAULT 0,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
         CREATE INDEX IF NOT EXISTS idx_batch_calls_db_id
             ON batch_calls(db_id);
 
@@ -634,6 +725,9 @@ async fn run_migrations(db: Arc<Connection>) -> Result<(), AICSchedulerError> {
 
         CREATE INDEX IF NOT EXISTS idx_executions_db_id
             ON executions(db_id);
+
+        CREATE INDEX IF NOT EXISTS idx_repeat_calc_state_updated_at
+            ON repeat_calc_state(updated_at);
         "#,
     )
     .map_err(|err| AICSchedulerError::DBMigrationFailed(err))?;

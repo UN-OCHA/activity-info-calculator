@@ -9,9 +9,58 @@ use std::path::Path;
 #[derive(Debug, Deserialize)]
 pub struct SchedulerConfig {
     /// ActivityInfo database ids to evaluate in this scheduler run.
-    pub database_ids: Vec<String>,
+    ///
+    /// Supports both legacy string entries and object entries with per-db overrides:
+    ///
+    /// ```yaml
+    /// database_ids:
+    ///   - c3p1jt8mo70ray418j7
+    ///   - id: c3p1jt8mo70ray418j7
+    ///     max_repeat: 3
+    /// ```
+    pub database_ids: Vec<DatabaseConfigEntry>,
     /// When set, audit events by this email are ignored (to prevent self-triggering loops).
     pub ignore_audit_user_email: Option<String>,
+    /// Global maximum for calculator-only repeat propagation.
+    pub max_repeat: Option<usize>,
+}
+
+/// A normalized database configuration resolved from YAML.
+#[derive(Debug, Clone)]
+pub struct ScheduledDatabase {
+    pub id: String,
+    pub max_repeat: Option<usize>,
+}
+
+/// A database config entry: either a plain database id string or an object with overrides.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum DatabaseConfigEntry {
+    Id(String),
+    Detailed {
+        id: String,
+        #[serde(default)]
+        max_repeat: Option<usize>,
+    },
+}
+
+impl SchedulerConfig {
+    /// Returns normalized per-db records for scheduling.
+    pub fn scheduled_databases(&self) -> Vec<ScheduledDatabase> {
+        self.database_ids
+            .iter()
+            .map(|entry| match entry {
+                DatabaseConfigEntry::Id(id) => ScheduledDatabase {
+                    id: id.clone(),
+                    max_repeat: None,
+                },
+                DatabaseConfigEntry::Detailed { id, max_repeat } => ScheduledDatabase {
+                    id: id.clone(),
+                    max_repeat: *max_repeat,
+                },
+            })
+            .collect()
+    }
 }
 
 /// Loads and parses a scheduler YAML config file.
