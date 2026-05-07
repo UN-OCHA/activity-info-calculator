@@ -54,7 +54,7 @@ database_ids:
 
 ## Database Schema
 
-Scheduler manages two tables:
+Scheduler manages three tables:
 
 ## `batch_calls`
 
@@ -76,12 +76,24 @@ Tracks scheduler dispatch lifecycle for each database run attempt.
 
 - `id INTEGER PRIMARY KEY AUTOINCREMENT`
 - `db_id TEXT NOT NULL`
-- `status TEXT NOT NULL` (`running`, `completed`, `failed`)
+- `status TEXT NOT NULL` (`running`, `dispatched_with_jobs`, `dispatched_no_jobs`, `failed`)
 - `created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP`
 
 Indexes:
 
 - `idx_executions_db_id` on `db_id`
+
+## `repeat_calc_state`
+
+Tracks calculator-only propagation progress per database.
+
+- `db_id TEXT PRIMARY KEY`
+- `repeat_calc INTEGER NOT NULL DEFAULT 0`
+- `updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP`
+
+Indexes:
+
+- `idx_repeat_calc_state_updated_at` on `updated_at`
 
 ---
 
@@ -90,10 +102,11 @@ Indexes:
 For each configured DB ID, scheduler applies this sequence:
 
 1. **Pending batch gate**: if DB has unfinished batch jobs, skip scheduling.
-2. **Recent updates gate**: if no relevant recent record updates, skip scheduling.
-3. **Dispatch**: spawn `aic` with non-wait mode.
-4. **Ingest handles**: parse stdout JSON lines from `aic` and upsert into `batch_calls`.
-5. **Execution status**: write lifecycle rows to `executions`.
+2. **Audit evaluation**: compute `audit_events_total` and `audit_events_effective` (excluding configured calculator email).
+3. **Repeat decision**: use `repeat_calc` counter + `max_repeat` to decide whether to run on calculator-only changes.
+4. **Dispatch**: spawn `aic` with non-wait mode.
+5. **Ingest handles**: parse stdout JSON lines from `aic` and upsert into `batch_calls`.
+6. **Execution status**: write lifecycle rows to `executions`.
 
 ---
 
@@ -114,19 +127,33 @@ Function: `db_has_pending_batch_calls(...)`
 
 If any handle remains pending, scheduler returns `SchedulingSkipped("DB still has pending batch job calls")`.
 
-## 2) Recent updates gate
+## 2) Audit evaluation and repeat gate
 
-Function: `db_has_recent_record_updates(...)`
+Functions: `db_audit_event_stats(...)`, `get_repeat_calc_counter(...)`, `set_repeat_calc_counter(...)`
 
-- Looks up latest `executions` row with `status='completed'` for DB.
-- Builds `AuditDatabaseRequest`:
-  - `start_time = now`
-  - `end_time = latest_completed_execution_timestamp_or_0`
-  - `type_filter = [RECORD]`
-- Calls `audit_database(db_id, request)`.
-- Returns `true` if audit contains at least one event.
+- Scheduler loads latest completed dispatch timestamp for DB from `executions` with
+  `status IN ('dispatched_with_jobs', 'dispatched_no_jobs')`.
+- Calls `audit_database(db_id, request)` with `type_filter = [RECORD]`.
+- Computes:
+  - `audit_events_total`: all returned record audit events
+  - `audit_events_effective`: same events excluding `user.email == ignore_audit_user_email`
 
-If no recent record events, scheduler returns `SchedulingSkipped("DB has no recent record updates")`.
+Decision rules:
+
+1. If `audit_events_effective > 0`:
+   - user changes exist
+   - set `repeat_calc` to `1`
+   - run `aic`
+2. Else if `audit_events_total > 0` and `audit_events_effective == 0`:
+   - only calculator (`dbowner`) changes exist
+   - if `repeat_calc < max_repeat`:
+     - increment `repeat_calc`
+     - run `aic`
+   - else: skip DB
+3. Else if `audit_events_total == 0`:
+   - skip DB
+
+`max_repeat` can be provided globally in config and overridden per DB.
 
 ## 3) Dispatching `aic`
 
@@ -135,7 +162,7 @@ Function: `dispatch_aic_and_record_handles(...)`
 Subprocess invocation:
 
 ```text
-<aic-bin> <db_id> --wait-for-batch-jobs=false
+<aic-bin> <db_id> --log-format <json|pretty>
 ```
 
 Process IO policy:
@@ -147,8 +174,10 @@ Before dispatch, scheduler inserts an `executions` row with `status='running'`.
 
 After process completion:
 
-- inserts `executions` row with `status='completed'` if exit code is success
-- inserts `executions` row with `status='failed'` otherwise
+- updates the same `executions` row from `running` to:
+  - `dispatched_with_jobs` on success with enqueued job ids
+  - `dispatched_no_jobs` on success without enqueued job ids
+  - `failed` on subprocess failure
 
 > Note: the `completed` execution status means **dispatch completed**, not that all ActivityInfo batch jobs have finished. Batch completion is governed by `batch_calls` polling in later cycles.
 

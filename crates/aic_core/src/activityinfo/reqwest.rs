@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use openapi_activityinfo::apis::configuration::Configuration;
 use openapi_activityinfo::apis::{Api, ApiClient};
 use openapi_activityinfo::models::{
-    AuditDatabaseRequest, Database, DatabaseAudit, JobRequest, JobStatus, QueryRowsRequest, RecordUpdateChange,
-    RecordUpdateRequest, StageImportResponse,
+    AuditDatabaseRequest, Database, DatabaseAudit, JobRequest, JobStatus, QueryRowsRequest,
+    RecordUpdateChange, RecordUpdateRequest, StageImportResponse,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -79,7 +79,10 @@ impl ActivityInfoTransport for ReqwestTransport {
             .collect())
     }
 
-    async fn update_form_records(&self, dto: RecordUpdateRequest) -> Result<UpdateFormRecordsOutcome> {
+    async fn update_form_records(
+        &self,
+        dto: RecordUpdateRequest,
+    ) -> Result<UpdateFormRecordsOutcome> {
         if dto.changes.len() >= IMPORT_JOB_RECORD_THRESHOLD {
             return self.update_form_records_via_job(dto).await;
         }
@@ -110,10 +113,7 @@ impl ActivityInfoTransport for ReqwestTransport {
 }
 
 impl ReqwestTransport {
-    async fn update_form_records_legacy_batched(
-        &self,
-        mut dto: RecordUpdateRequest,
-    ) -> Result<()> {
+    async fn update_form_records_legacy_batched(&self, mut dto: RecordUpdateRequest) -> Result<()> {
         let updates_count = dto.changes.len();
         if updates_count == 0 {
             return Ok(());
@@ -167,11 +167,11 @@ impl ReqwestTransport {
             anyhow::bail!("importRecords job requires a single form id per batch");
         }
 
-        let stage_response = self.stage_import().await?;
         let mapped_changes = self
             .map_changes_to_form_field_ids(form_id.as_str(), &dto.changes)
             .await?;
         let payload = build_import_records_payload(&mapped_changes)?;
+        let stage_response = self.stage_import().await?;
         self.upload_staged_import(stage_response.upload_url.as_str(), payload)
             .await?;
         let job_id = self
@@ -316,10 +316,7 @@ impl ReqwestTransport {
         form_id: &str,
         changes: &[RecordUpdateChange],
     ) -> Result<Vec<RecordUpdateChange>> {
-        let schema_result = self
-            .inner
-            .default_api()
-            .get_form_schema(form_id);
+        let schema_result = self.inner.default_api().get_form_schema(form_id);
         let mut by_id: HashMap<String, String> = HashMap::new();
         let mut by_code: HashMap<String, String> = HashMap::new();
         let mut by_label: HashMap<String, String> = HashMap::new();
