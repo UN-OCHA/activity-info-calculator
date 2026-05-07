@@ -29,6 +29,7 @@ use openapi_activityinfo::models::audit_database_request::TypeFilter;
 use openapi_activityinfo::models::job_status::State;
 use openapi_activityinfo::models::AuditDatabaseRequest;
 use rusqlite::{Connection, OptionalExtension};
+use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -143,7 +144,13 @@ async fn main() -> Result<(), Box<AICSchedulerError>> {
     let fmt_layer = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
     match args.log_format {
         LogFormat::Json => tracing_subscriber::registry()
-            .with(fmt_layer.json().with_current_span(true).flatten_event(true))
+            .with(
+                fmt_layer
+                    .json()
+                    .with_current_span(true)
+                    .with_thread_names(true)
+                    .flatten_event(true),
+            )
             .with(filter)
             .init(),
         LogFormat::Pretty => tracing_subscriber::registry()
@@ -172,12 +179,10 @@ async fn main() -> Result<(), Box<AICSchedulerError>> {
     };
 
     // Establish a sqlite handle to our database file
-    let connection = Arc::new(Connection::open(Path::new(&args.db_path)).map_err(|err| {
-        AICSchedulerError::DBPathInvalid {
-            path: args.db_path.clone(),
-            error: err.to_string(),
-        }
-    })?);
+    let connection = Arc::new(
+        Connection::open(Path::new(&args.db_path))
+            .map_err(|err| AICSchedulerError::DBPathInvalid(err))?,
+    );
 
     // Run DB migrations
     run_migrations(connection.clone()).await?;
@@ -330,10 +335,13 @@ async fn dispatch_aic_and_record_handles(
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
-        .map_err(|err| AICSchedulerError::ProcessExecutionFailed(err.to_string()))?;
+        .map_err(|err| AICSchedulerError::ProcessExecutionFailed(err))?;
 
     let stdout = child.stdout.take().ok_or_else(|| {
-        AICSchedulerError::ProcessExecutionFailed("failed to capture aic stdout".to_string())
+        AICSchedulerError::ProcessExecutionFailed(std::io::Error::new(
+            ErrorKind::BrokenPipe,
+            "failed to capture aic stdout",
+        ))
     })?;
     let mut lines = BufReader::new(stdout).lines();
     let mut enqueued_jobs = 0usize;
@@ -341,17 +349,14 @@ async fn dispatch_aic_and_record_handles(
     while let Some(line) = lines
         .next_line()
         .await
-        .map_err(|err| AICSchedulerError::ProcessExecutionFailed(err.to_string()))?
+        .map_err(|err| AICSchedulerError::ProcessExecutionFailed(err))?
     {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let parsed: EnqueuedJobOutput = serde_json::from_str(trimmed).map_err(|err| {
-            AICSchedulerError::ProcessExecutionFailed(format!(
-                "failed to parse aic stdout JSON line `{trimmed}`: {err}"
-            ))
-        })?;
+        let parsed: EnqueuedJobOutput = serde_json::from_str(trimmed)
+            .map_err(|err| AICSchedulerError::ProcessExecutionFailed(std::io::Error::from(err)))?;
         if parsed.db_id != db_id {
             warn!(
                 event = "scheduler.dispatch.job_id.mismatched_db",
@@ -370,7 +375,7 @@ async fn dispatch_aic_and_record_handles(
                 "#,
                 [parsed.db_id, parsed.job_id],
             )
-            .map_err(|err| AICSchedulerError::DBQueryFailed(err.to_string()))?;
+            .map_err(|err| AICSchedulerError::DBQueryFailed(err))?;
         info!(event = "scheduler.dispatch.job_id.ingested", job_id = %ingested_job_id);
         enqueued_jobs += 1;
     }
@@ -378,7 +383,7 @@ async fn dispatch_aic_and_record_handles(
     let status = child
         .wait()
         .await
-        .map_err(|err| AICSchedulerError::ProcessExecutionFailed(err.to_string()))?;
+        .map_err(|err| AICSchedulerError::ProcessExecutionFailed(err))?;
     if status.success() {
         info!(
             event = "scheduler.dispatch.process.exited",
@@ -387,10 +392,12 @@ async fn dispatch_aic_and_record_handles(
         );
         Ok(enqueued_jobs)
     } else {
-        Err(AICSchedulerError::ProcessExecutionFailed(format!(
-            "aic exited with status {}",
-            status
-        )))
+        Err(AICSchedulerError::ProcessExecutionFailed(
+            std::io::Error::new(
+                ErrorKind::Other,
+                format!("aic exited with status {}", status),
+            ),
+        ))
     }
 }
 
@@ -409,7 +416,7 @@ fn insert_running_execution(
             "#,
             [db_id],
         )
-        .map_err(|err| AICSchedulerError::DBQueryFailed(err.to_string()))?;
+        .map_err(|err| AICSchedulerError::DBQueryFailed(err))?;
     Ok(connection.last_insert_rowid())
 }
 
@@ -430,7 +437,7 @@ fn update_execution_status(
             "#,
             rusqlite::params![execution_id, status],
         )
-        .map_err(|err| AICSchedulerError::DBQueryFailed(err.to_string()))?;
+        .map_err(|err| AICSchedulerError::DBQueryFailed(err))?;
     Ok(())
 }
 
@@ -451,7 +458,7 @@ async fn db_has_pending_batch_calls(
             WHERE db_id = ?1
             "#,
         )
-        .map_err(|err| AICSchedulerError::DBQueryFailed(err.to_string()))?;
+        .map_err(|err| AICSchedulerError::DBQueryFailed(err))?;
 
     let rows = stmt
         .query_map([db_id], |row| {
@@ -460,17 +467,17 @@ async fn db_has_pending_batch_calls(
                 row.get::<_, String>(1)?, // handle
             ))
         })
-        .map_err(|err| AICSchedulerError::DBQueryFailed(err.to_string()))?;
+        .map_err(|err| AICSchedulerError::DBQueryFailed(err))?;
 
     let mut has_pending = false;
     let mut pending_count = 0usize;
 
     for row in rows {
-        let (id, handle) = row.map_err(|err| AICSchedulerError::DBQueryFailed(err.to_string()))?;
+        let (id, handle) = row.map_err(|err| AICSchedulerError::DBQueryFailed(err))?;
         let batch_status = transport
             .get_job_status(handle.as_str())
             .await
-            .map_err(|err| AICSchedulerError::ActivityInfoQueryFailed(err.to_string()))?;
+            .map_err(|err| AICSchedulerError::ActivityInfoQueryFailed(Box::from(err)))?;
         match batch_status.state {
             Some(State::Completed | State::Failed) => {
                 if batch_status.state == Some(State::Failed) {
@@ -488,7 +495,7 @@ async fn db_has_pending_batch_calls(
                         "#,
                         [id],
                     )
-                    .map_err(|err| AICSchedulerError::DBQueryFailed(err.to_string()))?;
+                    .map_err(|err| AICSchedulerError::DBQueryFailed(err))?;
             }
             Some(State::Started) | None => {
                 has_pending = true;
@@ -527,12 +534,12 @@ async fn db_has_recent_record_updates(
             LIMIT 1
             "#,
         )
-        .map_err(|err| AICSchedulerError::DBQueryFailed(err.to_string()))?;
+        .map_err(|err| AICSchedulerError::DBQueryFailed(err))?;
 
     let latest_completed_execution: Option<i64> = stmt
         .query_row([db_id], |row| row.get(0))
         .optional()
-        .map_err(|err| AICSchedulerError::DBQueryFailed(err.to_string()))?;
+        .map_err(|err| AICSchedulerError::DBQueryFailed(err))?;
 
     if latest_completed_execution.is_none() {
         info!(
@@ -562,7 +569,7 @@ async fn db_has_recent_record_updates(
             },
         )
         .await
-        .map_err(|err| AICSchedulerError::ActivityInfoQueryFailed(err.to_string()))?;
+        .map_err(|err| AICSchedulerError::ActivityInfoQueryFailed(Box::from(err)))?;
     Ok(match audit_logs.events {
         Some(events) => {
             let total_events = events.len();
@@ -629,7 +636,7 @@ async fn run_migrations(db: Arc<Connection>) -> Result<(), AICSchedulerError> {
             ON executions(db_id);
         "#,
     )
-    .map_err(|err| AICSchedulerError::DBMigrationFailed(err.to_string()))?;
+    .map_err(|err| AICSchedulerError::DBMigrationFailed(err))?;
 
     Ok(())
 }

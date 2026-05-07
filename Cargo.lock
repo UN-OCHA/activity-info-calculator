@@ -110,7 +110,6 @@ dependencies = [
  "aic_core",
  "clap",
  "dotenvy",
- "log",
  "openapi-activityinfo",
  "rusqlite",
  "serde",

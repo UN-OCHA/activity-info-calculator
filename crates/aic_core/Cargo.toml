@@ -8,7 +8,7 @@ path = "src/lib.rs"
 
 [features]
 default = ["reqwest-client"]
-reqwest-client = ["openapi-activityinfo/native-tls"]
+reqwest-client = ["openapi-activityinfo/rustls"]
 
 [dependencies]
 openapi-activityinfo = { path = "../../openapi-activityinfo" }

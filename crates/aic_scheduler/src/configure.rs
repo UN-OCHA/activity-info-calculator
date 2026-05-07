@@ -2,6 +2,7 @@ use crate::error::AICSchedulerError;
 use crate::RunArgs;
 use clap::Args;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 
@@ -40,8 +41,7 @@ pub(crate) struct ConfigureArgs {
 pub(crate) fn configure_systemd(args: ConfigureArgs) -> Result<(), AICSchedulerError> {
     ensure_required_env_vars(Path::new(&args.env_file))?;
 
-    let cwd = std::env::current_dir()
-        .map_err(|err| AICSchedulerError::SystemdWriteFailed(err.to_string()))?;
+    let cwd = std::env::current_dir().map_err(|err| AICSchedulerError::SystemdWriteFailed(err))?;
     let scheduler_bin = absolutize_path(Path::new(&args.scheduler_bin), &cwd);
     let config_path = absolutize_path(Path::new(&args.run.config_path), &cwd);
     let db_path = absolutize_path(Path::new(&args.run.db_path), &cwd);
@@ -50,7 +50,7 @@ pub(crate) fn configure_systemd(args: ConfigureArgs) -> Result<(), AICSchedulerE
 
     let systemd_user_dir = systemd_user_dir()?;
     fs::create_dir_all(&systemd_user_dir)
-        .map_err(|err| AICSchedulerError::SystemdWriteFailed(err.to_string()))?;
+        .map_err(|err| AICSchedulerError::SystemdWriteFailed(err))?;
 
     let service_path = systemd_user_dir.join(format!("{}.service", args.unit_name));
     let timer_path = systemd_user_dir.join(format!("{}.timer", args.unit_name));
@@ -68,9 +68,9 @@ pub(crate) fn configure_systemd(args: ConfigureArgs) -> Result<(), AICSchedulerE
     let timer_contents = render_timer_unit(args.unit_name.as_str(), args.schedule.as_str());
 
     fs::write(&service_path, service_contents)
-        .map_err(|err| AICSchedulerError::SystemdWriteFailed(err.to_string()))?;
+        .map_err(|err| AICSchedulerError::SystemdWriteFailed(err))?;
     fs::write(&timer_path, timer_contents)
-        .map_err(|err| AICSchedulerError::SystemdWriteFailed(err.to_string()))?;
+        .map_err(|err| AICSchedulerError::SystemdWriteFailed(err))?;
 
     run_systemctl_user(&["daemon-reload"])?;
     run_systemctl_user(&["enable", "--now", &format!("{}.timer", args.unit_name)])?;
@@ -92,13 +92,13 @@ pub(crate) fn configure_systemd(args: ConfigureArgs) -> Result<(), AICSchedulerE
 fn ensure_required_env_vars(env_file: &Path) -> Result<(), AICSchedulerError> {
     let mut missing = Vec::new();
     for var in REQUIRED_ENV_VARS {
-        let present_in_process = std::env::var(var).ok().is_some_and(|v| !v.trim().is_empty());
-        let present_in_file = dotenvy::from_path_iter(env_file)
+        let present_in_process = std::env::var(var)
             .ok()
-            .is_some_and(|iter| {
-                iter.filter_map(Result::ok)
-                    .any(|(k, v)| k == var && !v.trim().is_empty())
-            });
+            .is_some_and(|v| !v.trim().is_empty());
+        let present_in_file = dotenvy::from_path_iter(env_file).ok().is_some_and(|iter| {
+            iter.filter_map(Result::ok)
+                .any(|(k, v)| k == var && !v.trim().is_empty())
+        });
         if !present_in_process && !present_in_file {
             missing.push(var.to_string());
         }
@@ -116,15 +116,18 @@ fn run_systemctl_user(args: &[&str]) -> Result<(), AICSchedulerError> {
         .arg("--user")
         .args(args)
         .output()
-        .map_err(|err| AICSchedulerError::SystemCommandFailed(err.to_string()))?;
+        .map_err(|err| AICSchedulerError::SystemCommandFailed(err))?;
     if output.status.success() {
         return Ok(());
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    Err(AICSchedulerError::SystemCommandFailed(format!(
-        "`systemctl --user {}` failed: {}",
-        args.join(" "),
-        stderr.trim()
+    Err(AICSchedulerError::SystemCommandFailed(std::io::Error::new(
+        ErrorKind::Other,
+        format!(
+            "`systemctl --user {}` failed: {}",
+            args.join(" "),
+            stderr.trim()
+        ),
     )))
 }
 
@@ -135,8 +138,9 @@ fn systemd_user_dir() -> Result<PathBuf, AICSchedulerError> {
     if let Ok(config_home) = std::env::var("XDG_CONFIG_HOME") {
         return Ok(Path::new(&config_home).join("systemd/user"));
     }
-    let home = std::env::var("HOME")
-        .map_err(|err| AICSchedulerError::SystemdWriteFailed(err.to_string()))?;
+    let home = std::env::var("HOME").map_err(|_| {
+        AICSchedulerError::MissingEnvironmentVariables(vec!["HOME".parse().unwrap()])
+    })?;
     Ok(Path::new(&home).join(".config/systemd/user"))
 }
 
