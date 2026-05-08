@@ -20,7 +20,7 @@ use openapi_activityinfo::models::{
 };
 use parking_lot::RwLock;
 use rayon::prelude::*;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::cmp::PartialEq;
 use std::sync::Arc;
 use std::time::Instant;
@@ -30,13 +30,21 @@ const USE_QUERY_ROWS_FETCH: bool = true;
 
 /* ---------- Models ---------- */
 
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 enum CalculationFormulaKind {
     Internal,
     External,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+enum CalculationFormulaStatus {
+    Active,
+    Clear,
+    #[serde(other)]
+    Inactive,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 struct CalculationFormulaRecord {
     #[serde(
         rename = "EXTCALCORDER",
@@ -60,6 +68,8 @@ struct CalculationFormulaRecord {
     form_label: String,
     #[serde(rename = "DESC")]
     description: String,
+    #[serde(rename = "STATUS", default, skip_serializing_if = "Option::is_none")]
+    status: Option<CalculationFormulaStatus>,
 }
 
 struct FormulaExecutionContext<'a> {
@@ -216,6 +226,8 @@ impl ExternalCalculationRunner {
             .filter(|r| {
                 r.kind == CalculationFormulaKind::External
                     && r.order.is_some_and(|o| o >= init_calcorder)
+                    && r.status.clone().or(Some(CalculationFormulaStatus::Active))
+                        != Some(CalculationFormulaStatus::Inactive)
             })
             .sorted_by_key(|r| r.order)
             .collect()
@@ -493,6 +505,10 @@ impl ExternalCalculationRunner {
     ) -> Result<Vec<RecordUpdateChange>> {
         let target = format!("{}_ECALC", exec_ctx.formula_record.field_code);
         let form_id = exec_ctx.form_id.to_string();
+        let is_clear_status = matches!(
+            exec_ctx.formula_record.status,
+            Some(CalculationFormulaStatus::Clear)
+        );
 
         records
             .par_iter()
@@ -520,10 +536,15 @@ impl ExternalCalculationRunner {
                     return None;
                 }
 
-                // 2. Evaluate the formula
-                let result_json = match evaluate_compiled(formula, &resolver) {
-                    Ok(v) => value_to_json(&v),
-                    Err(e) => return Some(Err(e.into())),
+                // 2. Compute the value that should be written.
+                // Clear-status formulas still apply FILTER, but always blank out the target ECALC.
+                let result_json = if is_clear_status {
+                    serde_json::Value::Null
+                } else {
+                    match evaluate_compiled(formula, &resolver) {
+                        Ok(v) => value_to_json(&v),
+                        Err(e) => return Some(Err(e.into())),
+                    }
                 };
 
                 let null_json = serde_json::Value::Null;
