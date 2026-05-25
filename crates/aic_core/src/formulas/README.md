@@ -241,8 +241,11 @@ Function names are case-insensitive at parse time (normalized to uppercase for d
   - Step 2 uses `groupFn2`, grouping by `groupCol3..groupColN`
   - ...
   - Final step uses `groupFnN` with no remaining groups.
-- Supported MOSAIC functions: `SUM`, `COUNT`, `MIN`, `MAX`, `AVG`, `AVERAGE`, `LATEST`.
+- Supported MOSAIC functions: `SUM`, `SUMADJ`, `SUMCPX`, `COUNT`, `MIN`, `MAX`, `AVG`, `AVERAGE`, `LATEST`.
+- `groupCol` arguments may be arbitrary expressions (for example `POPTYPE.REFCODE == "REF"`), evaluated per row before grouping.
 - `LATEST` is MOSAIC-only and picks the value associated with the latest value of the current stage’s `groupCol`.
+- `SUMADJ` (MOSAIC-only) deduplicates by the current stage dimension (MAX per dimension value, including blank), sums non-blank dimension totals, then `MAX` with the blank dimension total to avoid subtotal double-counting.
+- `SUMCPX` (MOSAIC-only) applies the same deduplication/subtotal handling as `SUMADJ`, then aggregates using `SUMCPXGROUP` metadata from the dimension reference table and `0.3.5_Sum_Complex_Groups` (`REFCODE`, `FN`, `NEXTGROUP`). Falls back to `SUMADJ` when the dimension column is not a simple reference field, when `SUMCPXGROUP` is unavailable, or when group metadata cannot be resolved.
 
 ## Error Behavior
 

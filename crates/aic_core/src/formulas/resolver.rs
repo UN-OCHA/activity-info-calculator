@@ -8,6 +8,7 @@ use serde_json::Value as JsonValue;
 use crate::formulas::compiled::CompiledExpr;
 use crate::formulas::error::FormulaError;
 use crate::formulas::evaluator::evaluate_node;
+use crate::formulas::mosaic::{apply_sumadj, apply_sumcpx, evaluate_mosaic_dimension_key, MosaicRow};
 use crate::formulas::parser::Value;
 
 const USE_AGGREGATE_PREFILTER_INDEX: bool = true;
@@ -141,7 +142,7 @@ impl<'a> JsonResolver<'a> {
         }
     }
 
-    fn records_for_form(&self, resolved_form_id: &str) -> Option<&Vec<JsonValue>> {
+    pub(crate) fn records_for_form(&self, resolved_form_id: &str) -> Option<&Vec<JsonValue>> {
         if self
             .current_form_id
             .is_some_and(|id| id == resolved_form_id)
@@ -150,6 +151,14 @@ impl<'a> JsonResolver<'a> {
         }
         self.foreign_by_form_id
             .and_then(|all| all.get(resolved_form_id))
+    }
+
+    pub(crate) fn foreign_by_form_id(&self) -> Option<&AHashMap<String, Vec<JsonValue>>> {
+        self.foreign_by_form_id
+    }
+
+    pub(crate) fn form_ref_to_id(&self) -> Option<&AHashMap<String, String>> {
+        self.form_ref_to_id
     }
 }
 
@@ -488,7 +497,7 @@ impl FormulaResolver for JsonResolver<'_> {
 
             let mut keys = Vec::with_capacity(group_cols.len());
             for group_col in group_cols {
-                keys.push(evaluate_node(group_col, &scoped)?);
+                keys.push(evaluate_mosaic_dimension_key(group_col, &scoped)?);
             }
             let value = evaluate_node(expression, &scoped)?;
             rows.push(MosaicRow { keys, value });
@@ -498,8 +507,9 @@ impl FormulaResolver for JsonResolver<'_> {
             return Ok(Value::Null);
         }
 
-        for function in group_fns {
+        for (stage_idx, function) in group_fns.iter().enumerate() {
             let function = normalize_mosaic_fn(function)?;
+            let dimension_col = &group_cols[stage_idx];
             let mut grouped: AHashMap<String, Vec<&MosaicRow>> = AHashMap::new();
             for row in &rows {
                 let group_key = mosaic_group_key(&row.keys[1..]);
@@ -508,7 +518,7 @@ impl FormulaResolver for JsonResolver<'_> {
 
             let mut reduced = Vec::with_capacity(grouped.len());
             for (_, members) in grouped {
-                let result = apply_mosaic_function(&function, &members)?;
+                let result = apply_mosaic_function(function.as_str(), &members, dimension_col, self)?;
                 let next_keys = members
                     .first()
                     .map(|row| row.keys[1..].to_vec())
@@ -530,15 +540,12 @@ impl FormulaResolver for JsonResolver<'_> {
     }
 }
 
-struct MosaicRow {
-    keys: Vec<Value>,
-    value: Value,
-}
-
 fn normalize_mosaic_fn(function: &str) -> Result<String, FormulaError> {
     let normalized = function.to_ascii_uppercase();
     match normalized.as_str() {
-        "SUM" | "COUNT" | "MIN" | "MAX" | "AVG" | "AVERAGE" | "LATEST" => Ok(normalized),
+        "SUM" | "SUMADJ" | "SUMCPX" | "COUNT" | "MIN" | "MAX" | "AVG" | "AVERAGE" | "LATEST" => {
+            Ok(normalized)
+        }
         _ => Err(FormulaError::Eval(format!(
             "unsupported MOSAIC function '{}'",
             function
@@ -546,8 +553,15 @@ fn normalize_mosaic_fn(function: &str) -> Result<String, FormulaError> {
     }
 }
 
-fn apply_mosaic_function(function: &str, rows: &[&MosaicRow]) -> Result<Value, FormulaError> {
+fn apply_mosaic_function(
+    function: &str,
+    rows: &[&MosaicRow],
+    dimension_col: &CompiledExpr,
+    resolver: &JsonResolver<'_>,
+) -> Result<Value, FormulaError> {
     match function {
+        "SUMADJ" => apply_sumadj(rows),
+        "SUMCPX" => apply_sumcpx(rows, dimension_col, resolver),
         "SUM" => {
             let mut numeric_count = 0usize;
             let mut sum = 0.0;

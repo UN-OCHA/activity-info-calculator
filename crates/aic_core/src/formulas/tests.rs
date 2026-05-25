@@ -434,6 +434,94 @@ fn mosaic_reduces_nested_groups_from_worked_example() {
 }
 
 #[test]
+fn mosaic_sumadj_avoids_subtotal_double_count() {
+    let mut foreign = AHashMap::new();
+    foreign.insert(
+        "F".to_string(),
+        vec![
+            json!({"AREA":"A1","AMOUNT":10}),
+            json!({"AREA":"A2","AMOUNT":12}),
+            json!({"AREA":"A3","AMOUNT":14}),
+            json!({"AREA":null,"AMOUNT":36}),
+        ],
+    );
+    let result = eval_with_foreign_data(
+        "MOSAIC(F, \"\", AMOUNT, AREA, SUMADJ)",
+        json!({}),
+        json!({}),
+        foreign,
+    );
+    assert_eq!(result, Value::Number(36.0));
+}
+
+#[test]
+fn mosaic_groups_by_logical_dimension_expression() {
+    let mut foreign = AHashMap::new();
+    foreign.insert(
+        "F".to_string(),
+        vec![
+            json!({"ADMIN2":"N","POPTYPE.REFCODE":"REF","AMOUNT":10}),
+            json!({"ADMIN2":"N","POPTYPE.REFCODE":"IDP","AMOUNT":100}),
+            json!({"ADMIN2":"S","POPTYPE.REFCODE":"REF","AMOUNT":3}),
+        ],
+    );
+    let result = eval_with_foreign_data(
+        "MOSAIC(F, \"\", AMOUNT, POPTYPE.REFCODE == \"REF\", SUMADJ, ADMIN2, SUM)",
+        json!({}),
+        json!({}),
+        foreign,
+    );
+    // TRUE bucket sums to 13 (10+3), FALSE bucket is 100, then SUM across ADMIN2 groups.
+    assert_eq!(result, Value::Number(113.0));
+}
+
+#[test]
+fn mosaic_sumcpx_uses_group_pipeline_when_metadata_present() {
+    let mut foreign = AHashMap::new();
+    foreign.insert(
+        "POPTYPE".to_string(),
+        vec![
+            json!({"REFCODE":"REF","SUMCPXGROUP":"A"}),
+            json!({"REFCODE":"IDP","SUMCPXGROUP":"A"}),
+            json!({"REFCODE":"RET","SUMCPXGROUP":"S"}),
+            json!({"REFCODE":"HST","SUMCPXGROUP":"S"}),
+            json!({"REFCODE":"PBW","SUMCPXGROUP":"B"}),
+            json!({"REFCODE":"VUG","SUMCPXGROUP":"B"}),
+        ],
+    );
+    foreign.insert(
+        "0.3.5".to_string(),
+        vec![
+            json!({"REFCODE":"S","FN":"MAX","NEXTGROUP":"A"}),
+            json!({"REFCODE":"A","FN":"SUM","NEXTGROUP":"T"}),
+            json!({"REFCODE":"B","FN":"SUM","NEXTGROUP":"T"}),
+            json!({"REFCODE":"T","FN":"MAX","NEXTGROUP":""}),
+        ],
+    );
+    foreign.insert(
+        "F".to_string(),
+        vec![
+            json!({"POPTYPE.REFCODE":"REF","AMOUNT":1}),
+            json!({"POPTYPE.REFCODE":"IDP","AMOUNT":2}),
+            json!({"POPTYPE.REFCODE":"RET","AMOUNT":3}),
+            json!({"POPTYPE.REFCODE":"HST","AMOUNT":4}),
+            json!({"POPTYPE.REFCODE":"PBW","AMOUNT":5}),
+            json!({"POPTYPE.REFCODE":"VUG","AMOUNT":6}),
+        ],
+    );
+    let mut form_ref_to_id = AHashMap::new();
+    form_ref_to_id.insert("POPTYPE".to_string(), "POPTYPE".to_string());
+    let result = eval_with_foreign_data_and_form_refs(
+        "MOSAIC(F, \"\", AMOUNT, POPTYPE, SUMCPX)",
+        json!({}),
+        json!({}),
+        foreign,
+        form_ref_to_id,
+    );
+    assert_eq!(result, Value::Number(11.0));
+}
+
+#[test]
 fn mosaic_latest_uses_associated_group_column() {
     let mut foreign = AHashMap::new();
     foreign.insert(

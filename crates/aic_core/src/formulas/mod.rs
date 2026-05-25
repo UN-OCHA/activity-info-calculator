@@ -9,6 +9,7 @@
 mod compiled;
 mod error;
 mod evaluator;
+mod mosaic;
 mod parser;
 mod resolver;
 
