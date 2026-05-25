@@ -252,8 +252,17 @@ impl TableDelegate for FormulasTableDelegate {
                     .into_any_element()
             }
             "filter" => {
-                let status = self.parsed_formulas.get(&row.filter);
-                let this = div().child(row.filter.clone());
+                let filter_label = row
+                    .filter
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("(none)");
+                let status = row
+                    .filter
+                    .as_ref()
+                    .filter(|s| !s.is_empty())
+                    .and_then(|filter| self.parsed_formulas.get(filter));
+                let this = div().child(filter_label.to_string());
                 let this = match status {
                     Some(FormulaValidationStatus::Invalid(err)) => {
                         let err_string = err.to_string();
@@ -510,14 +519,19 @@ impl AICDebugger {
                     let cache = FormulaCache::default();
                     let mut parsed_formulas = HashMap::new();
                     for rec in &records {
-                        let filter = rec.filter.clone();
-                        parsed_formulas.insert(
-                            filter.clone(),
-                            match cache.get_or_compile(&*filter) {
-                                Ok(_) => FormulaValidationStatus::Valid,
-                                Err(err) => FormulaValidationStatus::Invalid(err),
-                            },
-                        );
+                        if let Some(filter) = rec
+                            .filter
+                            .as_ref()
+                            .filter(|filter| !filter.is_empty())
+                        {
+                            parsed_formulas.insert(
+                                filter.clone(),
+                                match cache.get_or_compile(filter.as_str()) {
+                                    Ok(_) => FormulaValidationStatus::Valid,
+                                    Err(err) => FormulaValidationStatus::Invalid(err),
+                                },
+                            );
+                        }
                         let formula = rec.formula.clone();
                         parsed_formulas.insert(
                             formula.clone(),

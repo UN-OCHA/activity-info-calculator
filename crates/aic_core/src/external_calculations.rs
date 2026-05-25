@@ -58,8 +58,8 @@ struct CalculationFormulaRecord {
     repeat: usize,
     #[serde(rename = "APPLY")]
     kind: CalculationFormulaKind,
-    #[serde(rename = "FILTER")]
-    filter: String,
+    #[serde(rename = "FILTER", default)]
+    filter: Option<String>,
     #[serde(rename = "FORMULA")]
     formula: String,
     #[serde(rename = "METRIC.REFCODE")]
@@ -81,7 +81,7 @@ struct FormulaExecutionContext<'a> {
 
 struct FormulaExecutionPlan<'a> {
     formula_record: &'a CalculationFormulaRecord,
-    filter: Arc<CompiledExpression>,
+    filter: Option<Arc<CompiledExpression>>,
     formula: Arc<CompiledExpression>,
     form_ref_to_id: AHashMap<String, String>,
     foreign_forms_requiring_rows: AHashSet<String>,
@@ -162,22 +162,20 @@ impl ExternalCalculationRunner {
     fn validate_formula_syntax(&self, records: &[CalculationFormulaRecord]) -> Result<()> {
         let mut error_count = 0usize;
         for (_idx, record) in records.iter().enumerate() {
-            if let Err(err) = self.formula_cache.get_or_compile(record.filter.as_str()) {
-                error_count += 1;
-                tracing::error!(
-                    "invalid FILTER formula in {} [{}] (field {}, kind {:?}, order {:?}): `{}` -> {}",
-                    record.form_label,
-                    if record.filter.is_empty() {
-                        "<empty>"
-                    } else {
-                        record.filter.as_str()
-                    },
-                    record.field_code,
-                    record.kind,
-                    record.order,
-                    record.filter,
-                    err
-                );
+            if let Some(filter) = record.filter.as_deref().filter(|s| !s.is_empty()) {
+                if let Err(err) = self.formula_cache.get_or_compile(filter) {
+                    error_count += 1;
+                    tracing::error!(
+                        "invalid FILTER formula in {} [{}] (field {}, kind {:?}, order {:?}): `{}` -> {}",
+                        record.form_label,
+                        filter,
+                        record.field_code,
+                        record.kind,
+                        record.order,
+                        filter,
+                        err
+                    );
+                }
             }
 
             if let Err(err) = self.formula_cache.get_or_compile(record.formula.as_str()) {
@@ -206,9 +204,13 @@ impl ExternalCalculationRunner {
             ));
         }
 
+        let filter_validations = records
+            .iter()
+            .filter(|r| r.filter.as_deref().is_some_and(|s| !s.is_empty()))
+            .count();
         tracing::info!(
             "validated {} formula/filter expression(s) across {} calculation record(s)",
-            records.len() * 2,
+            records.len() + filter_validations,
             records.len()
         );
 
@@ -403,7 +405,7 @@ impl ExternalCalculationRunner {
                     let updates = self.build_updates(
                         &exec_ctx,
                         &records,
-                        plan.filter.as_ref(),
+                        plan.filter.as_deref(),
                         plan.formula.as_ref(),
                         &foreign_cache,
                         &plan.form_ref_to_id,
@@ -490,7 +492,7 @@ impl ExternalCalculationRunner {
         &self,
         exec_ctx: &FormulaExecutionContext,
         records: &Vec<serde_json::Value>,
-        filter: &CompiledExpression,
+        filter: Option<&CompiledExpression>,
         formula: &CompiledExpression,
         foreign_records: &AHashMap<String, Vec<serde_json::Value>>,
         form_ref_to_id: &AHashMap<String, String>,
@@ -526,14 +528,16 @@ impl ExternalCalculationRunner {
                     Some(aggregate_prefilter_conditions_memo),
                 );
 
-                // 1. Handle the filter (replaces the first 'continue')
-                let is_truthy = match evaluate_compiled(filter, &resolver) {
-                    Ok(v) => v.is_truthy(),
-                    Err(e) => return Some(Err(e.into())), // Propagate error
-                };
+                // 1. Handle the filter
+                if let Some(filter) = filter {
+                    let is_truthy = match evaluate_compiled(filter, &resolver) {
+                        Ok(v) => v.is_truthy(),
+                        Err(e) => return Some(Err(e.into())),
+                    };
 
-                if !is_truthy {
-                    return None;
+                    if !is_truthy {
+                        return None;
+                    }
                 }
 
                 // 2. Compute the value that should be written.
@@ -580,13 +584,16 @@ impl ExternalCalculationRunner {
         formulas
             .iter()
             .map(|formula_record| {
-                let filter = self
-                    .formula_cache
-                    .get_or_compile(formula_record.filter.as_str())
-                    .context(format!(
-                        "failed to compile filter: {}",
-                        formula_record.filter
-                    ))?;
+                let filter = formula_record
+                    .filter
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(|filter_text| {
+                        self.formula_cache
+                            .get_or_compile(filter_text)
+                            .context(format!("failed to compile filter: {filter_text}"))
+                    })
+                    .transpose()?;
                 let formula = self
                     .formula_cache
                     .get_or_compile(formula_record.formula.as_str())
@@ -595,19 +602,21 @@ impl ExternalCalculationRunner {
                         formula_record.formula
                     ))?;
                 let form_ref_to_id = self
-                    .collect_referenced_form_ids(filter.as_ref(), formula.as_ref())
+                    .collect_referenced_form_ids(filter.as_deref(), formula.as_ref())
                     .context("failed to resolve lookup/aggregate form references")?;
                 let foreign_forms_requiring_rows =
                     form_ref_to_id.values().cloned().collect::<AHashSet<_>>();
                 let mut target_required_columns = AHashSet::new();
                 let mut foreign_required_columns = AHashMap::new();
-                self.collect_required_columns_from_expr(
-                    &filter.root,
-                    None,
-                    &form_ref_to_id,
-                    &mut target_required_columns,
-                    &mut foreign_required_columns,
-                )?;
+                if let Some(filter) = filter.as_deref() {
+                    self.collect_required_columns_from_expr(
+                        &filter.root,
+                        None,
+                        &form_ref_to_id,
+                        &mut target_required_columns,
+                        &mut foreign_required_columns,
+                    )?;
+                }
                 self.collect_required_columns_from_expr(
                     &formula.root,
                     None,
@@ -616,11 +625,13 @@ impl ExternalCalculationRunner {
                     &mut foreign_required_columns,
                 )?;
                 let mut foreign_filter_sets = AHashMap::new();
-                self.collect_foreign_filter_sets_from_expr(
-                    &filter.root,
-                    &form_ref_to_id,
-                    &mut foreign_filter_sets,
-                )?;
+                if let Some(filter) = filter.as_deref() {
+                    self.collect_foreign_filter_sets_from_expr(
+                        &filter.root,
+                        &form_ref_to_id,
+                        &mut foreign_filter_sets,
+                    )?;
+                }
                 self.collect_foreign_filter_sets_from_expr(
                     &formula.root,
                     &form_ref_to_id,
@@ -644,11 +655,13 @@ impl ExternalCalculationRunner {
     /// Collects form ids referenced by `LOOKUP` / `AGGREGATE` in the compiled filter and formula.
     fn collect_referenced_form_ids(
         &self,
-        filter: &CompiledExpression,
+        filter: Option<&CompiledExpression>,
         formula: &CompiledExpression,
     ) -> Result<AHashMap<String, String>> {
         let mut form_ref_to_id = AHashMap::new();
-        self.collect_form_ids_from_expr(&filter.root, &mut form_ref_to_id)?;
+        if let Some(filter) = filter {
+            self.collect_form_ids_from_expr(&filter.root, &mut form_ref_to_id)?;
+        }
         self.collect_form_ids_from_expr(&formula.root, &mut form_ref_to_id)?;
         Ok(form_ref_to_id)
     }
