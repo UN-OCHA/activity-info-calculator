@@ -1,7 +1,7 @@
 //! CLI entrypoint: load `API_TOKEN`, build a [`ReqwestTransport`], run [`ExternalCalculationRunner`]
 //! for each database id argument.
 
-use aic_core::{ExternalCalculationRunner, ReqwestTransport};
+use aic_core::{ExternalCalculationRunOptions, ExternalCalculationRunner, ReqwestTransport};
 use anyhow::Result;
 use clap::{Parser, ValueEnum};
 use dotenvy::dotenv;
@@ -32,6 +32,10 @@ struct Args {
     /// Wait for batch import jobs to complete before exiting
     #[arg(long, default_value_t = false)]
     wait_for_batch_jobs: bool,
+
+    /// Preflight-compile filter/formula syntax for inactive calculation rows too
+    #[arg(long, default_value_t = false)]
+    check_inactive_records: bool,
 
     /// Log output format
     #[arg(long, value_enum, default_value_t = LogFormat::Json)]
@@ -100,7 +104,8 @@ async fn main() -> Result<()> {
         event = "aic.run.start",
         db_count = args.db_ids.len(),
         init_calcorder = args.init_calcorder,
-        wait_for_batch_jobs = args.wait_for_batch_jobs
+        wait_for_batch_jobs = args.wait_for_batch_jobs,
+        check_inactive_records = args.check_inactive_records
     );
 
     // Construct the ActivityInfo client with the API_TOKEN environment variable
@@ -121,7 +126,12 @@ async fn main() -> Result<()> {
         let _db_guard = db_span.enter();
         info!(event = "aic.db.start");
         let mut runner = ExternalCalculationRunner::new(db_id.as_str(), transport.clone()).await?;
-        let run_result = runner.run(args.init_calcorder).await?;
+        let run_result = runner
+            .run(ExternalCalculationRunOptions {
+                init_calcorder: args.init_calcorder,
+                check_inactive_records: args.check_inactive_records,
+            })
+            .await?;
         if !run_result.enqueued_job_ids.is_empty() {
             info!(
                 event = "aic.db.dispatch.enqueued_jobs",

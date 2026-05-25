@@ -12,4 +12,6 @@ pub mod utils;
 pub use activityinfo::{ActivityInfoTransport, UpdateFormRecordsOutcome};
 #[cfg(feature = "reqwest-client")]
 pub use activityinfo::ReqwestTransport;
-pub use external_calculations::{ExternalCalculationRunResult, ExternalCalculationRunner};
+pub use external_calculations::{
+    ExternalCalculationRunOptions, ExternalCalculationRunResult, ExternalCalculationRunner,
+};

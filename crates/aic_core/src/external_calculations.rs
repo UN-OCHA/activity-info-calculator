@@ -117,6 +117,24 @@ pub struct ExternalCalculationRunResult {
     pub enqueued_job_ids: Vec<String>,
 }
 
+/// Options for [`ExternalCalculationRunner::run`].
+#[derive(Debug, Clone)]
+pub struct ExternalCalculationRunOptions {
+    /// Calculation order index to resume external calculations from.
+    pub init_calcorder: usize,
+    /// When `false` (default), inactive formula rows are excluded from syntax preflight.
+    pub check_inactive_records: bool,
+}
+
+impl Default for ExternalCalculationRunOptions {
+    fn default() -> Self {
+        Self {
+            init_calcorder: 0,
+            check_inactive_records: false,
+        }
+    }
+}
+
 impl ExternalCalculationRunner {
     /// Fetches and caches the database tree for `db_id`, preparing the runner for [`run`](Self::run).
     ///
@@ -135,12 +153,16 @@ impl ExternalCalculationRunner {
 
     /// Executes all external calculation rows for this database: grouped by target form, in
     /// configured repeat passes, with optional early stop when a repeat produces no updates.
-    pub async fn run(&mut self, init_calcorder: usize) -> Result<ExternalCalculationRunResult> {
+    pub async fn run(
+        &mut self,
+        options: ExternalCalculationRunOptions,
+    ) -> Result<ExternalCalculationRunResult> {
         let records = self.get_calculation_formula_records().await?;
         tracing::info!("retrieved {} calculation formula records", records.len());
-        self.validate_formula_syntax(records.as_slice())?;
+        self.validate_formula_syntax(records.as_slice(), options.check_inactive_records)?;
 
-        let external_records = self.get_sorted_external_records(&records, init_calcorder);
+        let external_records =
+            self.get_sorted_external_records(&records, options.init_calcorder);
 
         tracing::info!(
             event = "aic.calculations.plan",
@@ -158,11 +180,34 @@ impl ExternalCalculationRunner {
         Ok(ExternalCalculationRunResult { enqueued_job_ids })
     }
 
-    /// Preflight-compiles filter/formula text for every calculation record and surfaces rich errors.
-    fn validate_formula_syntax(&self, records: &[CalculationFormulaRecord]) -> Result<()> {
+    fn is_inactive(record: &CalculationFormulaRecord) -> bool {
+        record
+            .status
+            .clone()
+            .or(Some(CalculationFormulaStatus::Active))
+            == Some(CalculationFormulaStatus::Inactive)
+    }
+
+    /// Preflight-compiles filter/formula text for calculation records and surfaces rich errors.
+    ///
+    /// Inactive rows are skipped unless `check_inactive_records` is true.
+    fn validate_formula_syntax(
+        &self,
+        records: &[CalculationFormulaRecord],
+        check_inactive_records: bool,
+    ) -> Result<()> {
         let mut error_count = 0usize;
+        let mut validated_records = 0usize;
+        let mut filter_validations = 0usize;
+        let mut skipped_inactive = 0usize;
         for (_idx, record) in records.iter().enumerate() {
+            if !check_inactive_records && Self::is_inactive(record) {
+                skipped_inactive += 1;
+                continue;
+            }
+            validated_records += 1;
             if let Some(filter) = record.filter.as_deref().filter(|s| !s.is_empty()) {
+                filter_validations += 1;
                 if let Err(err) = self.formula_cache.get_or_compile(filter) {
                     error_count += 1;
                     tracing::error!(
@@ -204,14 +249,15 @@ impl ExternalCalculationRunner {
             ));
         }
 
-        let filter_validations = records
-            .iter()
-            .filter(|r| r.filter.as_deref().is_some_and(|s| !s.is_empty()))
-            .count();
         tracing::info!(
-            "validated {} formula/filter expression(s) across {} calculation record(s)",
-            records.len() + filter_validations,
-            records.len()
+            "validated {} formula/filter expression(s) across {} calculation record(s){}",
+            validated_records + filter_validations,
+            validated_records,
+            if skipped_inactive > 0 {
+                format!(" (skipped {skipped_inactive} inactive record(s))")
+            } else {
+                String::new()
+            }
         );
 
         Ok(())
@@ -228,8 +274,7 @@ impl ExternalCalculationRunner {
             .filter(|r| {
                 r.kind == CalculationFormulaKind::External
                     && r.order.is_some_and(|o| o >= init_calcorder)
-                    && r.status.clone().or(Some(CalculationFormulaStatus::Active))
-                        != Some(CalculationFormulaStatus::Inactive)
+                    && !Self::is_inactive(r)
             })
             .sorted_by_key(|r| r.order)
             .collect()
