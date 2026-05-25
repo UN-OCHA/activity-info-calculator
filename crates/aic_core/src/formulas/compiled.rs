@@ -114,6 +114,8 @@ fn is_supported_function(name: &str) -> bool {
             | "ISNUMBER"
             | "SEARCH"
             | "SUM"
+            | "MIN"
+            | "MAX"
             | "COUNT"
             | "CONCAT"
             | "LOOKUP"

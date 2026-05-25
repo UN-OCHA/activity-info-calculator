@@ -707,7 +707,7 @@ impl JsonResolver<'_> {
     }
 }
 
-fn non_blank_number(value: &Value) -> Option<f64> {
+pub(crate) fn non_blank_number(value: &Value) -> Option<f64> {
     match value {
         Value::Null => None,
         Value::String(v) if v.trim().is_empty() => None,

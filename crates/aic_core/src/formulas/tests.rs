@@ -150,6 +150,38 @@ fn core_functions_work() {
 }
 
 #[test]
+fn min_max_scalar_functions_work() {
+    assert_eq!(
+        eval_with_data("MAX(1, 5, 3)", json!({}), json!({})),
+        Value::Number(5.0)
+    );
+    assert_eq!(
+        eval_with_data("MIN(AMOUNT_XVCM, AMOUNT_MEA)", json!({"AMOUNT_XVCM": 10, "AMOUNT_MEA": 42}), json!({})),
+        Value::Number(10.0)
+    );
+    assert_eq!(
+        eval_with_data(
+            "MAX(AMOUNT_XVCM, AMOUNT_MEA)",
+            json!({"AMOUNT_XVCM": null, "AMOUNT_MEA": 42}),
+            json!({})
+        ),
+        Value::Number(42.0)
+    );
+    assert_eq!(
+        eval_with_data(
+            "IF(IND.TIMECALC.REFCODE == \"MAX\", MAX(AMOUNT_XVCM, AMOUNT_MEA), AMOUNT_MEA)",
+            json!({
+                "IND.TIMECALC.REFCODE": "MAX",
+                "AMOUNT_XVCM": 10,
+                "AMOUNT_MEA": 42
+            }),
+            json!({})
+        ),
+        Value::Number(42.0)
+    );
+}
+
+#[test]
 fn search_is_case_insensitive_and_returns_one_based_position() {
     let result = eval_with_data("SEARCH(\"security\", COMMENTS)", json!({"COMMENTS": "SeCurITY risk"}), json!({}));
     assert_eq!(result, Value::Number(1.0));

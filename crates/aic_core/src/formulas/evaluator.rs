@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use crate::formulas::compiled::{CompiledExpr, CompiledExpression};
 use crate::formulas::error::FormulaError;
 use crate::formulas::parser::{BinaryOp, UnaryOp, Value};
-use crate::formulas::resolver::{number, FormulaResolver};
+use crate::formulas::resolver::{non_blank_number, number, FormulaResolver};
 
 /// Min/max inclusive argument count for a built-in function name (uppercase key in the map).
 #[derive(Debug, Clone, Copy)]
@@ -179,6 +179,21 @@ fn eval_function(
             }
             Ok(Value::Number(total))
         }
+        "MIN" | "MAX" => {
+            let mut best: Option<f64> = None;
+            for arg in args {
+                let value = evaluate_node(arg, resolver)?;
+                let Some(v) = non_blank_number(&value) else {
+                    continue;
+                };
+                best = Some(match (upper_name, best) {
+                    ("MIN", Some(current)) => current.min(v),
+                    ("MAX", Some(current)) => current.max(v),
+                    _ => v,
+                });
+            }
+            Ok(best.map(Value::Number).unwrap_or(Value::Null))
+        }
         "COUNT" => {
             let mut count = 0;
             for arg in args {
@@ -270,6 +285,20 @@ fn function_specs() -> &'static HashMap<&'static str, FunctionSpec> {
             ),
             (
                 "SUM",
+                FunctionSpec {
+                    min_args: 1,
+                    max_args: usize::MAX,
+                },
+            ),
+            (
+                "MIN",
+                FunctionSpec {
+                    min_args: 1,
+                    max_args: usize::MAX,
+                },
+            ),
+            (
+                "MAX",
                 FunctionSpec {
                     min_args: 1,
                     max_args: usize::MAX,

@@ -174,6 +174,20 @@ Function names are case-insensitive at parse time (normalized to uppercase for d
 - Arity: 1..N
 - Coerces each arg to number and returns numeric sum
 
+### `MIN(arg1, arg2, ...)`
+
+- Arity: 1..N
+- Returns the smallest numeric value among arguments
+- Skips `Null` and blank strings (same rules as `AGGREGATE`/`MOSAIC` `MIN`)
+- Returns `Null` when no argument contributes a numeric value
+
+### `MAX(arg1, arg2, ...)`
+
+- Arity: 1..N
+- Returns the largest numeric value among arguments
+- Skips `Null` and blank strings (same rules as `AGGREGATE`/`MOSAIC` `MAX`)
+- Returns `Null` when no argument contributes a numeric value
+
 ### `COUNT(arg1, arg2, ...)`
 
 - Arity: 1..N
